@@ -11,15 +11,19 @@ MVP scope. v1/v2 features are tracked in project todo.md.
 
 from __future__ import annotations
 
-import gzip
+import asyncio
+import errno
 import hashlib
 import hmac
 import logging
 import os
+import re
 import secrets
 import shutil
 import subprocess
+import tempfile
 import time
+from contextlib import suppress
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
@@ -1271,6 +1275,71 @@ async def api_server(_: str = Depends(admin_auth)) -> JSONResponse:
 
 # ─── API: Backups ──────────────────────────────────────────────────────────
 
+_BACKUP_LOCK = asyncio.Lock()  # Вебхук и админка работают в одном процессе.
+_BACKUP_TIMEOUT = 600
+_BACKUP_RETENTION_DEFAULT = 7
+_ADMIN_BACKUP_NAME = re.compile(r"healthvault_admin_[0-9]{8}_[0-9]{6}_[0-9]{6}\.sql\.gz")
+
+
+class _BackupProcessError(Exception):
+    pass
+
+
+async def _check_backup_process(process: asyncio.subprocess.Process, name: str) -> None:
+    if returncode := await process.wait():
+        logger.error("[admin] %s failed (rc=%s)", name, returncode)
+        raise _BackupProcessError
+
+
+async def _stream_backup(output_fd: int, env: dict[str, str]) -> None:
+    cmd = ["pg_dump", "-h", "postgres", "-U", "healthvault", "-d", "healthvault", "--no-owner", "--no-acl"]
+    processes: list[asyncio.subprocess.Process] = []
+    try:
+        async with asyncio.timeout(_BACKUP_TIMEOUT):
+            # Ядро передаёт stdout pg_dump в gzip с обратным давлением.
+            # gzip пишет прямо в файл, сжатие и запись не занимают event loop.
+            read_fd, write_fd = os.pipe()
+            try:
+                dump = await asyncio.create_subprocess_exec(
+                    *cmd, stdin=asyncio.subprocess.DEVNULL, stdout=write_fd, stderr=asyncio.subprocess.DEVNULL, env=env
+                )
+                processes.append(dump)
+                compressor = await asyncio.create_subprocess_exec(
+                    "gzip", "-9", stdin=read_fd, stdout=output_fd, stderr=asyncio.subprocess.DEVNULL
+                )
+                processes.append(compressor)
+            except OSError as exc:
+                logger.error("[admin] Could not start backup process (errno=%s)", exc.errno)
+                raise _BackupProcessError from None
+            finally:
+                os.close(write_fd)
+                os.close(read_fd)
+
+            await asyncio.gather(_check_backup_process(dump, "pg_dump"), _check_backup_process(compressor, "gzip"))
+    finally:
+        for process in processes:
+            if process.returncode is None:
+                with suppress(ProcessLookupError):
+                    process.kill()
+        await asyncio.gather(*(process.wait() for process in processes))
+
+
+def _prune_admin_backups(directory: Path) -> None:
+    try:
+        retention = int(os.getenv("ADMIN_BACKUP_RETENTION", str(_BACKUP_RETENTION_DEFAULT)))
+        if retention < 1:
+            raise ValueError
+    except ValueError:
+        logger.warning("[admin] Invalid ADMIN_BACKUP_RETENTION, using default")
+        retention = _BACKUP_RETENTION_DEFAULT
+
+    files = sorted(
+        (path for path in directory.iterdir() if _ADMIN_BACKUP_NAME.fullmatch(path.name) and path.is_file()),
+        reverse=True,
+    )
+    for path in files[retention:]:
+        path.unlink(missing_ok=True)
+
 
 @router.get("/api/backups")
 async def api_backups_list(_: str = Depends(admin_auth)) -> JSONResponse:
@@ -1293,60 +1362,62 @@ async def api_backups_list(_: str = Depends(admin_auth)) -> JSONResponse:
 
 @router.post("/api/backups")
 async def api_backups_create(_: str = Depends(admin_auth)) -> JSONResponse:
-    """Run pg_dump → gzip → /opt/backups/healthvault_YYYYMMDD_HHMMSS.sql.gz"""
-    if not BACKUPS_DIR.exists():
+    """Создать ручной бэкап, доступный в списке только после успешной записи."""
+    if _BACKUP_LOCK.locked():
+        raise HTTPException(409, "Бэкап уже выполняется")
+
+    async with _BACKUP_LOCK:
+        # Пароль владельца: DATABASE_URL рантайма с ADR-0014 — роль hv_app.
+        pg_password = os.getenv("POSTGRES_PASSWORD") or os.getenv("PGPASSWORD")
+        if not pg_password:
+            db_url = os.getenv("MIGRATIONS_DATABASE_URL") or os.getenv("DATABASE_URL", "")
+            match = re.search(r"://[^:]+:([^@]+)@", db_url)
+            pg_password = match.group(1) if match else ""
+
+        # Аргументы передаются без shell, пароль только через окружение pg_dump.
+        env = {**os.environ, "PGPASSWORD": pg_password}
+        ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
+        fpath = BACKUPS_DIR / f"healthvault_admin_{ts}.sql.gz"
+        temporary_path: Path | None = None
         try:
             BACKUPS_DIR.mkdir(parents=True, exist_ok=True)
-        except Exception as e:
-            raise HTTPException(500, f"Cannot create {BACKUPS_DIR}: {e}")
+            with tempfile.NamedTemporaryFile(
+                dir=BACKUPS_DIR, prefix=".admin-backup-", suffix=".tmp", delete=False
+            ) as output:
+                temporary_path = Path(output.name)
+                await _stream_backup(output.fileno(), env)
+            size = temporary_path.stat().st_size
+            temporary_path.replace(fpath)
+            temporary_path = None
+        except TimeoutError:
+            logger.warning("[admin] Backup timed out")
+            raise HTTPException(504, "Истекло время создания бэкапа") from None
+        except _BackupProcessError:
+            raise HTTPException(500, "Не удалось создать бэкап") from None
+        except OSError as exc:
+            logger.error("[admin] Backup I/O failed (errno=%s)", exc.errno)
+            if exc.errno in {errno.EROFS, errno.EACCES}:
+                raise HTTPException(503, "Хранилище бэкапов недоступно для записи") from None
+            raise HTTPException(500, "Не удалось создать бэкап") from None
+        finally:
+            if temporary_path is not None:
+                try:
+                    temporary_path.unlink(missing_ok=True)
+                except OSError as exc:
+                    logger.error("[admin] Could not remove temporary backup (errno=%s)", exc.errno)
 
-    # Пароль владельца: DATABASE_URL рантайма с ADR-0014 — роль hv_app.
-    db_url = os.getenv("MIGRATIONS_DATABASE_URL") or os.getenv("DATABASE_URL", "")
-    # Parse DSN
-    pg_password = os.getenv("POSTGRES_PASSWORD") or os.getenv("PGPASSWORD") or ""
-    if not pg_password:
-        # Try to extract from DATABASE_URL
-        import re
-
-        m = re.search(r"://[^:]+:([^@]+)@", db_url)
-        if m:
-            pg_password = m.group(1)
-
-    ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-    fname = f"healthvault_{ts}.sql.gz"
-    fpath = BACKUPS_DIR / fname
-
-    # pg_dump БЕЗ shell: аргументы списком, пароль через env (PGPASSWORD). Раньше
-    # пароль интерполировался в /bin/sh -c "PGPASSWORD='{pw}' …" — кавычка/$() в
-    # пароле давали command injection. gzip выполняем средствами Python.
-    env = {**os.environ, "PGPASSWORD": pg_password}
-    cmd = ["pg_dump", "-h", "postgres", "-U", "healthvault", "-d", "healthvault", "--no-owner", "--no-acl"]
-    try:
-        result = subprocess.run(cmd, capture_output=True, env=env, timeout=600)
-    except subprocess.TimeoutExpired:
-        raise HTTPException(504, "Backup timed out (>10 min)")
-    if result.returncode != 0:
-        logger.error("[admin] pg_dump failed (rc=%s): %s", result.returncode, result.stderr[:500])
-        raise HTTPException(500, "Backup failed")
-    try:
-        with gzip.open(fpath, "wb", compresslevel=9) as gz:
-            gz.write(result.stdout)
-    except Exception as e:
         try:
-            fpath.unlink(missing_ok=True)
-        except Exception:
-            pass
-        logger.error("[admin] gzip write failed: %s", e)
-        raise HTTPException(500, "Backup failed")
+            _prune_admin_backups(BACKUPS_DIR)
+        except OSError as exc:
+            logger.error("[admin] Backup retention failed (errno=%s)", exc.errno)
 
-    st = fpath.stat()
-    logger.info(f"[admin] Backup created: {fname} ({_human(st.st_size)})")
+    logger.info("[admin] Backup created: %s (%s)", fpath.name, _human(size))
     return JSONResponse(
         {
             "ok": True,
-            "name": fname,
-            "size_bytes": st.st_size,
-            "size_pretty": _human(st.st_size),
+            "name": fpath.name,
+            "size_bytes": size,
+            "size_pretty": _human(size),
         }
     )
 
