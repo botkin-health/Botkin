@@ -27,7 +27,7 @@ from contextlib import suppress
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, unquote
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
@@ -1291,8 +1291,9 @@ async def _check_backup_process(process: asyncio.subprocess.Process, name: str) 
         raise _BackupProcessError
 
 
-async def _stream_backup(output_fd: int, env: dict[str, str]) -> None:
+async def _stream_backup(output_fd: int, pg_password: str) -> None:
     cmd = ["pg_dump", "-h", "postgres", "-U", "healthvault", "-d", "healthvault", "--no-owner", "--no-acl"]
+    env = {"PATH": os.environ.get("PATH", os.defpath)}
     processes: list[asyncio.subprocess.Process] = []
     try:
         async with asyncio.timeout(_BACKUP_TIMEOUT):
@@ -1301,11 +1302,15 @@ async def _stream_backup(output_fd: int, env: dict[str, str]) -> None:
             read_fd, write_fd = os.pipe()
             try:
                 dump = await asyncio.create_subprocess_exec(
-                    *cmd, stdin=asyncio.subprocess.DEVNULL, stdout=write_fd, stderr=asyncio.subprocess.DEVNULL, env=env
+                    *cmd,
+                    stdin=asyncio.subprocess.DEVNULL,
+                    stdout=write_fd,
+                    stderr=asyncio.subprocess.DEVNULL,
+                    env={**env, "PGPASSWORD": pg_password},
                 )
                 processes.append(dump)
                 compressor = await asyncio.create_subprocess_exec(
-                    "gzip", "-9", stdin=read_fd, stdout=output_fd, stderr=asyncio.subprocess.DEVNULL
+                    "gzip", "-9", stdin=read_fd, stdout=output_fd, stderr=asyncio.subprocess.DEVNULL, env=env
                 )
                 processes.append(compressor)
             except OSError as exc:
@@ -1315,7 +1320,13 @@ async def _stream_backup(output_fd: int, env: dict[str, str]) -> None:
                 os.close(write_fd)
                 os.close(read_fd)
 
-            await asyncio.gather(_check_backup_process(dump, "pg_dump"), _check_backup_process(compressor, "gzip"))
+            try:
+                # Отменяем вторую проверку до kill(), чтобы не логировать штатную остановку.
+                async with asyncio.TaskGroup() as checks:
+                    checks.create_task(_check_backup_process(dump, "pg_dump"))
+                    checks.create_task(_check_backup_process(compressor, "gzip"))
+            except* _BackupProcessError:
+                raise _BackupProcessError from None
     finally:
         for process in processes:
             if process.returncode is None:
@@ -1333,12 +1344,17 @@ def _prune_admin_backups(directory: Path) -> None:
         logger.warning("[admin] Invalid ADMIN_BACKUP_RETENTION, using default")
         retention = _BACKUP_RETENTION_DEFAULT
 
-    files = sorted(
-        (path for path in directory.iterdir() if _ADMIN_BACKUP_NAME.fullmatch(path.name) and path.is_file()),
-        reverse=True,
-    )
-    for path in files[retention:]:
-        path.unlink(missing_ok=True)
+    with os.scandir(directory) as entries:
+        names = sorted(
+            (
+                entry.name
+                for entry in entries
+                if _ADMIN_BACKUP_NAME.fullmatch(entry.name) and entry.is_file(follow_symlinks=False)
+            ),
+            reverse=True,
+        )
+    for name in names[retention:]:
+        (directory / name).unlink(missing_ok=True)
 
 
 @router.get("/api/backups")
@@ -1372,10 +1388,8 @@ async def api_backups_create(_: str = Depends(admin_auth)) -> JSONResponse:
         if not pg_password:
             db_url = os.getenv("MIGRATIONS_DATABASE_URL") or os.getenv("DATABASE_URL", "")
             match = re.search(r"://[^:]+:([^@]+)@", db_url)
-            pg_password = match.group(1) if match else ""
+            pg_password = unquote(match.group(1)) if match else ""
 
-        # Аргументы передаются без shell, пароль только через окружение pg_dump.
-        env = {**os.environ, "PGPASSWORD": pg_password}
         ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
         fpath = BACKUPS_DIR / f"healthvault_admin_{ts}.sql.gz"
         temporary_path: Path | None = None
@@ -1385,7 +1399,7 @@ async def api_backups_create(_: str = Depends(admin_auth)) -> JSONResponse:
                 dir=BACKUPS_DIR, prefix=".admin-backup-", suffix=".tmp", delete=False
             ) as output:
                 temporary_path = Path(output.name)
-                await _stream_backup(output.fileno(), env)
+                await _stream_backup(output.fileno(), pg_password)
             size = temporary_path.stat().st_size
             temporary_path.replace(fpath)
             temporary_path = None
@@ -1396,7 +1410,7 @@ async def api_backups_create(_: str = Depends(admin_auth)) -> JSONResponse:
             raise HTTPException(500, "Не удалось создать бэкап") from None
         except OSError as exc:
             logger.error("[admin] Backup I/O failed (errno=%s)", exc.errno)
-            if exc.errno in {errno.EROFS, errno.EACCES}:
+            if exc.errno in {errno.EROFS, errno.EACCES, errno.EPERM}:
                 raise HTTPException(503, "Хранилище бэкапов недоступно для записи") from None
             raise HTTPException(500, "Не удалось создать бэкап") from None
         finally:

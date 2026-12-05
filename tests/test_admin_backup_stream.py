@@ -51,7 +51,7 @@ def backup(monkeypatch, tmp_path):
     return admin, httpx.ASGITransport(app=app)
 
 
-def mock_pipeline(monkeypatch, *, hold=False, gzip_returncode=0):
+def mock_pipeline(monkeypatch, *, hold=False, dump_returncode=0, gzip_returncode=0):
     dump = BackupProcess()
     compressor = BackupProcess()
     started = asyncio.Event()
@@ -61,8 +61,8 @@ def mock_pipeline(monkeypatch, *, hold=False, gzip_returncode=0):
         calls.append(program)
         if program == "pg_dump":
             os.write(kwargs["stdout"], _SQL)
-            if not hold:
-                dump.exit(0)
+            if not hold or dump_returncode:
+                dump.exit(dump_returncode)
             return dump
 
         assert program == "gzip"
@@ -122,15 +122,25 @@ async def test_backup_timeout_kills_reaps_and_cleans_up(backup, monkeypatch, tmp
 
 
 @pytest.mark.asyncio
-async def test_failed_compressor_kills_dump_and_removes_partial_output(backup, monkeypatch, tmp_path):
+@pytest.mark.parametrize("failed_program", ["pg_dump", "gzip"])
+async def test_backup_process_failure_logs_once_and_kills_peer(backup, monkeypatch, tmp_path, caplog, failed_program):
     _, transport = backup
-    _, dump, compressor, _ = mock_pipeline(monkeypatch, hold=True, gzip_returncode=1)
+    _, dump, compressor, _ = mock_pipeline(
+        monkeypatch,
+        hold=True,
+        dump_returncode=int(failed_program == "pg_dump"),
+        gzip_returncode=int(failed_program == "gzip"),
+    )
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         result = await asyncio.wait_for(client.post("/admin/api/backups"), timeout=1)
 
     assert result.status_code == 500
-    assert dump.killed and dump.waited
-    assert compressor.waited
+    failed, peer = (dump, compressor) if failed_program == "pg_dump" else (compressor, dump)
+    assert not failed.killed and failed.waited
+    assert peer.killed and peer.waited
+    assert [record.getMessage() for record in caplog.records if record.levelname == "ERROR"] == [
+        f"[admin] {failed_program} failed (rc=1)"
+    ]
     assert list(tmp_path.iterdir()) == []
 
 
@@ -160,6 +170,10 @@ async def test_retention_prunes_only_old_admin_backups(backup, monkeypatch, tmp_
     unrelated = tmp_path / "healthvault_admin_notes.sql.gz"
     for path in (old_admin, newer_admin, nightly, unrelated):
         path.write_bytes(b"old archive")
+    newer_symlink = tmp_path / "healthvault_admin_20010103_123000_000003.sql.gz"
+    older_symlink = tmp_path / "healthvault_admin_20000101_123000_000001.sql.gz"
+    for link in (newer_symlink, older_symlink):
+        link.symlink_to(nightly)
 
     mock_pipeline(monkeypatch)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
@@ -167,18 +181,20 @@ async def test_retention_prunes_only_old_admin_backups(backup, monkeypatch, tmp_
 
     assert result.status_code == 200
     archive = tmp_path / result.json()["name"]
-    assert set(tmp_path.iterdir()) == {archive, newer_admin, nightly, unrelated}
+    assert set(tmp_path.iterdir()) == {archive, newer_admin, nightly, unrelated, newer_symlink, older_symlink}
+    assert nightly.read_bytes() == b"old archive"
 
 
 @pytest.mark.asyncio
-async def test_read_only_storage_fails_before_pg_dump(backup, monkeypatch, tmp_path, caplog):
+@pytest.mark.parametrize("error_number", [errno.EROFS, errno.EACCES, errno.EPERM])
+async def test_unwritable_storage_fails_before_pg_dump(backup, monkeypatch, tmp_path, caplog, error_number):
     admin, transport = backup
     _, _, _, calls = mock_pipeline(monkeypatch)
 
-    def read_only(*args, **kwargs):
-        raise OSError(errno.EROFS, "sensitive internal details")
+    def unwritable(*args, **kwargs):
+        raise OSError(error_number, "sensitive internal details")
 
-    monkeypatch.setattr(admin.tempfile, "NamedTemporaryFile", read_only)
+    monkeypatch.setattr(admin.tempfile, "NamedTemporaryFile", unwritable)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         result = await client.post("/admin/api/backups")
 

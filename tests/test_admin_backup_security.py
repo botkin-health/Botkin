@@ -44,3 +44,25 @@ def test_password_not_interpolated_into_shell(admin_client):
     assert dump.kwargs["env"]["PGPASSWORD"] == MALICIOUS_PW
     assert dump.kwargs["stderr"] == asyncio.subprocess.DEVNULL
     assert compressor.kwargs["stderr"] == asyncio.subprocess.DEVNULL
+
+
+def test_backup_processes_receive_only_required_environment(admin_client, monkeypatch):
+    client, spawn = admin_client
+    monkeypatch.setenv("PATH", "/test/bin")
+    monkeypatch.setenv("BOT_TOKEN", "test-token")
+    assert client.post("/admin/api/backups").status_code == 200
+
+    dump, compressor = spawn.await_args_list
+    assert dump.kwargs["env"] == {"PATH": "/test/bin", "PGPASSWORD": MALICIOUS_PW}
+    assert compressor.kwargs["env"] == {"PATH": "/test/bin"}
+
+
+def test_backup_decodes_password_from_migrations_url(admin_client, monkeypatch):
+    client, spawn = admin_client
+    monkeypatch.delenv("POSTGRES_PASSWORD")
+    monkeypatch.delenv("PGPASSWORD", raising=False)
+    monkeypatch.setenv("MIGRATIONS_DATABASE_URL", "postgresql://test:p%40ss%3Aword+%25@localhost/test")
+    assert client.post("/admin/api/backups").status_code == 200
+
+    dump = spawn.await_args_list[0]
+    assert dump.kwargs["env"]["PGPASSWORD"] == "p@ss:word+%"
