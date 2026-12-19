@@ -4,15 +4,13 @@ HTTP Basic Auth: username `admin`, password from env ADMIN_PASSWORD.
 Provides:
 - Users list with data volumes and actions
 - Server disk/db usage
-- Backup management (list + create)
+- Backup list (бэкапы делает cron на сервере)
 
 MVP scope. v1/v2 features are tracked in project todo.md.
 """
 
 from __future__ import annotations
 
-import asyncio
-import errno
 import hashlib
 import hmac
 import logging
@@ -21,13 +19,11 @@ import re
 import secrets
 import shutil
 import subprocess
-import tempfile
 import time
-from contextlib import suppress
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
-from urllib.parse import parse_qs, unquote
+from urllib.parse import parse_qs
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
@@ -298,8 +294,7 @@ input.editable:focus{border-color:var(--b);outline:none;background:var(--bg2)}
 <section>
   <h2>🗄 Бэкапы <span class="badge" id="backups-count">…</span></h2>
   <div class="flex" style="margin-bottom:12px">
-    <button class="primary" onclick="makeBackup()" id="bkp-btn">Сделать бэкап сейчас</button>
-    <span class="muted">Хранилище: <span class="mono">/opt/backups</span> на сервере</span>
+    <span class="muted">Бэкапы делает сервер по cron (03:30). Хранилище: <span class="mono">/opt/backups</span> на сервере</span>
   </div>
   <div id="backups-data"><div class="placeholder">Загрузка…</div></div>
 </section>
@@ -449,23 +444,13 @@ async function loadBackups(){
     const d = await api('/admin/api/backups');
     $('backups-count').textContent = d.count;
     if(!d.backups.length){
-      $('backups-data').innerHTML = '<div class="placeholder">Бэкапов пока нет. Нажми «Сделать бэкап сейчас».</div>';
+      $('backups-data').innerHTML = '<div class="placeholder">Бэкапов пока нет. Их делает сервер по cron в 03:30.</div>';
       return;
     }
     const rows = d.backups.map(b =>
       `<tr><td class="mono">${esc(b.name)}</td><td>${esc(b.size_pretty)}</td><td class="muted">${esc(fmtDate(b.created))}</td></tr>`).join('');
     $('backups-data').innerHTML = `<table><thead><tr><th>Файл</th><th>Размер</th><th>Создан</th></tr></thead><tbody>${rows}</tbody></table>`;
   } catch(e){ $('backups-data').innerHTML = '<div class="placeholder">Ошибка: '+esc(e.message)+'</div>' }
-}
-
-async function makeBackup(){
-  const btn=$('bkp-btn'); btn.disabled=true; btn.innerHTML='<span class="spinner"></span> Создаём бэкап…';
-  try{
-    const d = await api('/admin/api/backups', {method:'POST'});
-    toast('✓ Бэкап создан: '+d.name+' ('+d.size_pretty+')');
-    loadBackups();
-  } catch(e){ toast('Ошибка: '+e.message, 'err') }
-  finally{ btn.disabled=false; btn.textContent='Сделать бэкап сейчас' }
 }
 
 async function toggleActive(tid, active){
@@ -1117,7 +1102,6 @@ def _count_log_errors(log_path: str) -> dict:
     не учитываются отдельно, иначе задваивание (было в старой версии).
     Лог НЕ ротируется и не чистится намеренно — нужен для разбора инцидентов.
     """
-    import re
 
     line_re = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}),\d+ .* - (ERROR|CRITICAL) -")
     now = datetime.now(timezone.utc).replace(tzinfo=None)
@@ -1275,87 +1259,6 @@ async def api_server(_: str = Depends(admin_auth)) -> JSONResponse:
 
 # ─── API: Backups ──────────────────────────────────────────────────────────
 
-_BACKUP_LOCK = asyncio.Lock()  # Вебхук и админка работают в одном процессе.
-_BACKUP_TIMEOUT = 600
-_BACKUP_RETENTION_DEFAULT = 7
-_ADMIN_BACKUP_NAME = re.compile(r"healthvault_admin_[0-9]{8}_[0-9]{6}_[0-9]{6}\.sql\.gz")
-
-
-class _BackupProcessError(Exception):
-    pass
-
-
-async def _check_backup_process(process: asyncio.subprocess.Process, name: str) -> None:
-    if returncode := await process.wait():
-        logger.error("[admin] %s failed (rc=%s)", name, returncode)
-        raise _BackupProcessError
-
-
-async def _stream_backup(output_fd: int, pg_password: str) -> None:
-    cmd = ["pg_dump", "-h", "postgres", "-U", "healthvault", "-d", "healthvault", "--no-owner", "--no-acl"]
-    env = {"PATH": os.environ.get("PATH", os.defpath)}
-    processes: list[asyncio.subprocess.Process] = []
-    try:
-        async with asyncio.timeout(_BACKUP_TIMEOUT):
-            # Ядро передаёт stdout pg_dump в gzip с обратным давлением.
-            # gzip пишет прямо в файл, сжатие и запись не занимают event loop.
-            read_fd, write_fd = os.pipe()
-            try:
-                dump = await asyncio.create_subprocess_exec(
-                    *cmd,
-                    stdin=asyncio.subprocess.DEVNULL,
-                    stdout=write_fd,
-                    stderr=asyncio.subprocess.DEVNULL,
-                    env={**env, "PGPASSWORD": pg_password},
-                )
-                processes.append(dump)
-                compressor = await asyncio.create_subprocess_exec(
-                    "gzip", "-9", stdin=read_fd, stdout=output_fd, stderr=asyncio.subprocess.DEVNULL, env=env
-                )
-                processes.append(compressor)
-            except OSError as exc:
-                logger.error("[admin] Could not start backup process (errno=%s)", exc.errno)
-                raise _BackupProcessError from None
-            finally:
-                os.close(write_fd)
-                os.close(read_fd)
-
-            try:
-                # Отменяем вторую проверку до kill(), чтобы не логировать штатную остановку.
-                async with asyncio.TaskGroup() as checks:
-                    checks.create_task(_check_backup_process(dump, "pg_dump"))
-                    checks.create_task(_check_backup_process(compressor, "gzip"))
-            except* _BackupProcessError:
-                raise _BackupProcessError from None
-    finally:
-        for process in processes:
-            if process.returncode is None:
-                with suppress(ProcessLookupError):
-                    process.kill()
-        await asyncio.gather(*(process.wait() for process in processes))
-
-
-def _prune_admin_backups(directory: Path) -> None:
-    try:
-        retention = int(os.getenv("ADMIN_BACKUP_RETENTION", str(_BACKUP_RETENTION_DEFAULT)))
-        if retention < 1:
-            raise ValueError
-    except ValueError:
-        logger.warning("[admin] Invalid ADMIN_BACKUP_RETENTION, using default")
-        retention = _BACKUP_RETENTION_DEFAULT
-
-    with os.scandir(directory) as entries:
-        names = sorted(
-            (
-                entry.name
-                for entry in entries
-                if _ADMIN_BACKUP_NAME.fullmatch(entry.name) and entry.is_file(follow_symlinks=False)
-            ),
-            reverse=True,
-        )
-    for name in names[retention:]:
-        (directory / name).unlink(missing_ok=True)
-
 
 @router.get("/api/backups")
 async def api_backups_list(_: str = Depends(admin_auth)) -> JSONResponse:
@@ -1374,66 +1277,6 @@ async def api_backups_list(_: str = Depends(admin_auth)) -> JSONResponse:
             }
         )
     return JSONResponse({"count": len(backups), "backups": backups})
-
-
-@router.post("/api/backups")
-async def api_backups_create(_: str = Depends(admin_auth)) -> JSONResponse:
-    """Создать ручной бэкап, доступный в списке только после успешной записи."""
-    if _BACKUP_LOCK.locked():
-        raise HTTPException(409, "Бэкап уже выполняется")
-
-    async with _BACKUP_LOCK:
-        # Пароль владельца: DATABASE_URL рантайма с ADR-0014 — роль hv_app.
-        pg_password = os.getenv("POSTGRES_PASSWORD") or os.getenv("PGPASSWORD")
-        if not pg_password:
-            db_url = os.getenv("MIGRATIONS_DATABASE_URL") or os.getenv("DATABASE_URL", "")
-            match = re.search(r"://[^:]+:([^@]+)@", db_url)
-            pg_password = unquote(match.group(1)) if match else ""
-
-        ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
-        fpath = BACKUPS_DIR / f"healthvault_admin_{ts}.sql.gz"
-        temporary_path: Path | None = None
-        try:
-            BACKUPS_DIR.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(
-                dir=BACKUPS_DIR, prefix=".admin-backup-", suffix=".tmp", delete=False
-            ) as output:
-                temporary_path = Path(output.name)
-                await _stream_backup(output.fileno(), pg_password)
-            size = temporary_path.stat().st_size
-            temporary_path.replace(fpath)
-            temporary_path = None
-        except TimeoutError:
-            logger.warning("[admin] Backup timed out")
-            raise HTTPException(504, "Истекло время создания бэкапа") from None
-        except _BackupProcessError:
-            raise HTTPException(500, "Не удалось создать бэкап") from None
-        except OSError as exc:
-            logger.error("[admin] Backup I/O failed (errno=%s)", exc.errno)
-            if exc.errno in {errno.EROFS, errno.EACCES, errno.EPERM}:
-                raise HTTPException(503, "Хранилище бэкапов недоступно для записи") from None
-            raise HTTPException(500, "Не удалось создать бэкап") from None
-        finally:
-            if temporary_path is not None:
-                try:
-                    temporary_path.unlink(missing_ok=True)
-                except OSError as exc:
-                    logger.error("[admin] Could not remove temporary backup (errno=%s)", exc.errno)
-
-        try:
-            _prune_admin_backups(BACKUPS_DIR)
-        except OSError as exc:
-            logger.error("[admin] Backup retention failed (errno=%s)", exc.errno)
-
-    logger.info("[admin] Backup created: %s (%s)", fpath.name, _human(size))
-    return JSONResponse(
-        {
-            "ok": True,
-            "name": fpath.name,
-            "size_bytes": size,
-            "size_pretty": _human(size),
-        }
-    )
 
 
 # ─── E2E test data cleanup (task #62) ──────────────────────────────────────
