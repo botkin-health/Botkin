@@ -4,18 +4,18 @@ HTTP Basic Auth: username `admin`, password from env ADMIN_PASSWORD.
 Provides:
 - Users list with data volumes and actions
 - Server disk/db usage
-- Backup management (list + create)
+- Backup list (бэкапы делает cron на сервере)
 
 MVP scope. v1/v2 features are tracked in project todo.md.
 """
 
 from __future__ import annotations
 
-import gzip
 import hashlib
 import hmac
 import logging
 import os
+import re
 import secrets
 import shutil
 import subprocess
@@ -227,8 +227,6 @@ tr:hover td{background:rgba(255,255,255,.02)}
 .muted{color:var(--mu)}.dim{color:#4a556b}
 button,select{font:inherit;background:var(--bg2);color:var(--fg);border:1px solid var(--bd);border-radius:6px;padding:6px 10px;cursor:pointer;transition:.15s}
 button:hover,select:hover{border-color:var(--b);background:var(--card)}
-button.primary{background:var(--b);border-color:var(--b);color:#fff;font-weight:500}
-button.primary:hover{background:#2563eb}
 button.danger{color:var(--r);border-color:rgba(255,59,109,.4)}
 button.danger:hover{background:rgba(255,59,109,.1)}
 button.ok{color:var(--g);border-color:rgba(0,255,157,.3)}
@@ -243,8 +241,6 @@ button.ok{color:var(--g);border-color:rgba(0,255,157,.3)}
 .bar>div{height:100%;background:var(--b);transition:width .3s}
 .bar.warn>div{background:var(--y)}.bar.crit>div{background:var(--r)}
 .flex{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
-.spinner{display:inline-block;width:14px;height:14px;border:2px solid var(--bd);border-top-color:var(--b);border-radius:50%;animation:s 0.8s linear infinite}
-@keyframes s{to{transform:rotate(360deg)}}
 .toast{position:fixed;bottom:24px;right:24px;background:var(--card);border:1px solid var(--bd);padding:12px 16px;border-radius:8px;max-width:320px}
 .toast.ok{border-color:var(--g)}.toast.err{border-color:var(--r)}
 .placeholder{padding:24px;text-align:center;color:var(--mu);background:var(--bg2);border:1px dashed var(--bd);border-radius:8px}
@@ -294,8 +290,7 @@ input.editable:focus{border-color:var(--b);outline:none;background:var(--bg2)}
 <section>
   <h2>🗄 Бэкапы <span class="badge" id="backups-count">…</span></h2>
   <div class="flex" style="margin-bottom:12px">
-    <button class="primary" onclick="makeBackup()" id="bkp-btn">Сделать бэкап сейчас</button>
-    <span class="muted">Хранилище: <span class="mono">/opt/backups</span> на сервере</span>
+    <span class="muted">Бэкапы делает сервер по cron (03:30). Хранилище: <span class="mono">/opt/backups</span> на сервере</span>
   </div>
   <div id="backups-data"><div class="placeholder">Загрузка…</div></div>
 </section>
@@ -445,23 +440,13 @@ async function loadBackups(){
     const d = await api('/admin/api/backups');
     $('backups-count').textContent = d.count;
     if(!d.backups.length){
-      $('backups-data').innerHTML = '<div class="placeholder">Бэкапов пока нет. Нажми «Сделать бэкап сейчас».</div>';
+      $('backups-data').innerHTML = '<div class="placeholder">Бэкапов пока нет. Их делает сервер по cron в 03:30.</div>';
       return;
     }
     const rows = d.backups.map(b =>
       `<tr><td class="mono">${esc(b.name)}</td><td>${esc(b.size_pretty)}</td><td class="muted">${esc(fmtDate(b.created))}</td></tr>`).join('');
     $('backups-data').innerHTML = `<table><thead><tr><th>Файл</th><th>Размер</th><th>Создан</th></tr></thead><tbody>${rows}</tbody></table>`;
   } catch(e){ $('backups-data').innerHTML = '<div class="placeholder">Ошибка: '+esc(e.message)+'</div>' }
-}
-
-async function makeBackup(){
-  const btn=$('bkp-btn'); btn.disabled=true; btn.innerHTML='<span class="spinner"></span> Создаём бэкап…';
-  try{
-    const d = await api('/admin/api/backups', {method:'POST'});
-    toast('✓ Бэкап создан: '+d.name+' ('+d.size_pretty+')');
-    loadBackups();
-  } catch(e){ toast('Ошибка: '+e.message, 'err') }
-  finally{ btn.disabled=false; btn.textContent='Сделать бэкап сейчас' }
 }
 
 async function toggleActive(tid, active){
@@ -1113,7 +1098,6 @@ def _count_log_errors(log_path: str) -> dict:
     не учитываются отдельно, иначе задваивание (было в старой версии).
     Лог НЕ ротируется и не чистится намеренно — нужен для разбора инцидентов.
     """
-    import re
 
     line_re = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}),\d+ .* - (ERROR|CRITICAL) -")
     now = datetime.now(timezone.utc).replace(tzinfo=None)
@@ -1289,66 +1273,6 @@ async def api_backups_list(_: str = Depends(admin_auth)) -> JSONResponse:
             }
         )
     return JSONResponse({"count": len(backups), "backups": backups})
-
-
-@router.post("/api/backups")
-async def api_backups_create(_: str = Depends(admin_auth)) -> JSONResponse:
-    """Run pg_dump → gzip → /opt/backups/healthvault_YYYYMMDD_HHMMSS.sql.gz"""
-    if not BACKUPS_DIR.exists():
-        try:
-            BACKUPS_DIR.mkdir(parents=True, exist_ok=True)
-        except Exception as e:
-            raise HTTPException(500, f"Cannot create {BACKUPS_DIR}: {e}")
-
-    # Пароль владельца: DATABASE_URL рантайма с ADR-0014 — роль hv_app.
-    db_url = os.getenv("MIGRATIONS_DATABASE_URL") or os.getenv("DATABASE_URL", "")
-    # Parse DSN
-    pg_password = os.getenv("POSTGRES_PASSWORD") or os.getenv("PGPASSWORD") or ""
-    if not pg_password:
-        # Try to extract from DATABASE_URL
-        import re
-
-        m = re.search(r"://[^:]+:([^@]+)@", db_url)
-        if m:
-            pg_password = m.group(1)
-
-    ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-    fname = f"healthvault_{ts}.sql.gz"
-    fpath = BACKUPS_DIR / fname
-
-    # pg_dump БЕЗ shell: аргументы списком, пароль через env (PGPASSWORD). Раньше
-    # пароль интерполировался в /bin/sh -c "PGPASSWORD='{pw}' …" — кавычка/$() в
-    # пароле давали command injection. gzip выполняем средствами Python.
-    env = {**os.environ, "PGPASSWORD": pg_password}
-    cmd = ["pg_dump", "-h", "postgres", "-U", "healthvault", "-d", "healthvault", "--no-owner", "--no-acl"]
-    try:
-        result = subprocess.run(cmd, capture_output=True, env=env, timeout=600)
-    except subprocess.TimeoutExpired:
-        raise HTTPException(504, "Backup timed out (>10 min)")
-    if result.returncode != 0:
-        logger.error("[admin] pg_dump failed (rc=%s): %s", result.returncode, result.stderr[:500])
-        raise HTTPException(500, "Backup failed")
-    try:
-        with gzip.open(fpath, "wb", compresslevel=9) as gz:
-            gz.write(result.stdout)
-    except Exception as e:
-        try:
-            fpath.unlink(missing_ok=True)
-        except Exception:
-            pass
-        logger.error("[admin] gzip write failed: %s", e)
-        raise HTTPException(500, "Backup failed")
-
-    st = fpath.stat()
-    logger.info(f"[admin] Backup created: {fname} ({_human(st.st_size)})")
-    return JSONResponse(
-        {
-            "ok": True,
-            "name": fname,
-            "size_bytes": st.st_size,
-            "size_pretty": _human(st.st_size),
-        }
-    )
 
 
 # ─── E2E test data cleanup (task #62) ──────────────────────────────────────

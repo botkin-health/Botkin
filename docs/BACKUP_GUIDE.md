@@ -61,8 +61,8 @@ tail -20 /var/log/healthvault_backup.log
 rclone --drive-root-folder-id=root ls gdrive:FamilyHealth/_backups_db/daily
 ```
 
-Через админку (botkin.health/admin) — кнопка «Сделать бэкап сейчас» делает
-локальный дамп (offsite добавляется крон-скриптом).
+В админке (botkin.health/admin) — только список локальных дампов; ручного
+бэкапа из админки нет (убран 19.12.2026, бэкапы делает cron в 03:30).
 
 ## Восстановление после сбоя
 
