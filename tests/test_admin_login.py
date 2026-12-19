@@ -9,9 +9,10 @@ RED → GREEN: тесты написаны до реализации роуто�
 
 import sys
 from pathlib import Path
+from time import monotonic
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "telegram-bot"))
@@ -26,9 +27,7 @@ def admin(monkeypatch):
 
     monkeypatch.setenv("ADMIN_PASSWORD", ADMIN_PW)
     monkeypatch.setenv("ADMIN_USERNAME", "admin")
-    # сбросить in-memory троттлинг между тестами
-    if hasattr(admin_mod, "_login_attempts"):
-        admin_mod._login_attempts.clear()
+    monkeypatch.setattr(admin_mod, "_login_attempts", {})
     return admin_mod
 
 
@@ -56,21 +55,15 @@ def test_is_authed_accepts_correct_basic(admin):
     """Basic fallback: верные креды → авторизован (не ломаем curl/скрипты)."""
     from fastapi.security import HTTPBasicCredentials
 
-    class _Req:
-        cookies: dict = {}
-
     creds = HTTPBasicCredentials(username="admin", password=ADMIN_PW)
-    assert admin._is_authed(creds, _Req()) is True
+    assert admin._is_authed(creds, Request({"type": "http", "headers": []})) is True
 
 
 def test_is_authed_rejects_wrong_password(admin):
     from fastapi.security import HTTPBasicCredentials
 
-    class _Req:
-        cookies: dict = {}
-
     creds = HTTPBasicCredentials(username="admin", password="nope")
-    assert admin._is_authed(creds, _Req()) is False
+    assert admin._is_authed(creds, Request({"type": "http", "headers": []})) is False
 
 
 def test_is_authed_accepts_valid_cookie(admin):
@@ -152,6 +145,47 @@ def test_login_throttles_after_max_attempts(client, admin):
     # даже верный пароль во время локаута не пускает
     blocked = client.post("/admin/login", data={"password": ADMIN_PW})
     assert blocked.status_code == 429
+
+
+@pytest.mark.parametrize(
+    ("path", "anonymous_status", "authenticated_status"),
+    [("/admin/", 303, 200), ("/admin/login", 200, 303)],
+)
+def test_html_basic_auth_is_throttled_and_cookie_still_works(
+    client, admin, path, anonymous_status, authenticated_status
+):
+    correct = ("admin", ADMIN_PW)
+    wrong = ("admin", "wrong")
+    assert client.get(path, auth=correct).status_code == authenticated_status
+    assert not admin._login_attempts
+
+    for _ in range(admin.LOGIN_MAX_ATTEMPTS):
+        assert client.get(path, auth=wrong).status_code == anonymous_status
+
+    assert client.get(path, auth=wrong).status_code == 429
+    assert client.get(path, auth=correct).status_code == 429
+    assert client.get("/admin/api/users", auth=correct).status_code == 429
+
+    client.cookies.set(admin.ADMIN_COOKIE_NAME, admin._make_cookie_token())
+    assert client.get(path).status_code == authenticated_status
+    assert client.get(path, auth=correct).status_code == 429
+
+
+def test_bad_basic_is_counted_even_with_valid_cookie(client, admin):
+    client.cookies.set(admin.ADMIN_COOKIE_NAME, admin._make_cookie_token())
+    for _ in range(admin.LOGIN_MAX_ATTEMPTS):
+        assert client.get("/admin/login", auth=("admin", "wrong")).status_code == 200
+
+    assert client.get("/admin/logout", auth=("admin", ADMIN_PW)).status_code == 429
+    assert client.post("/admin/login", auth=("admin", ADMIN_PW), data={"password": ADMIN_PW}).status_code == 429
+    assert client.get("/admin/").status_code == 200
+
+
+def test_is_locked_removes_expired_attempts_without_creating_empty_buckets(admin):
+    admin._login_attempts["expired"] = [monotonic() - admin.LOGIN_LOCKOUT_SECONDS]
+    assert not admin._is_locked("unknown")
+    assert not admin._is_locked("expired")
+    assert not admin._login_attempts
 
 
 # ─── Logout ─────────────────────────────────────────────────────────────────

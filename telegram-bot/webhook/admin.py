@@ -36,7 +36,6 @@ from database.models import User
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/admin", tags=["admin"])
 security = HTTPBasic(auto_error=False)
 
 
@@ -96,48 +95,45 @@ def _password_ok(password: str) -> bool:
 
 
 def _is_authed(creds: Optional[HTTPBasicCredentials], request: Optional[Request] = None) -> bool:
-    """True, если запрос авторизован: валидной remember-me cookie ИЛИ Basic Auth.
-
-    Basic-ветка — сознательный fallback для curl/скриптов/второго админа (#226):
-    форма логина заменяет только браузерный вход, не программный.
-    """
+    """Проверяет Basic Auth со счётчиком неудач или сессионную cookie."""
     if not os.getenv("ADMIN_PASSWORD", ""):
         return False
-    # 1) Валидная «remember-me» кука → пускаем без Basic Auth
-    cookie_token = request.cookies.get(ADMIN_COOKIE_NAME) if request else None
-    if _cookie_token_valid(cookie_token):
-        return True
-    # 2) Иначе — обычный Basic Auth
+    if creds is None:
+        cookie_token = request.cookies.get(ADMIN_COOKIE_NAME) if request else None
+        return _cookie_token_valid(cookie_token)
+
+    ip = _client_ip(request) if request is not None else "unknown"
+    if _is_locked(ip):
+        raise HTTPException(status_code=429, detail="Too many attempts")
+
     expected_user = os.getenv("ADMIN_USERNAME", "admin")
-    return bool(
-        creds
-        and secrets.compare_digest(creds.username.encode(), expected_user.encode())
-        and _password_ok(creds.password)
-    )
+    if secrets.compare_digest(creds.username.encode(), expected_user.encode()) and _password_ok(creds.password):
+        return True
+    _record_failed_login(ip)
+    return False
 
 
-def _check_auth(creds: Optional[HTTPBasicCredentials], request: Optional[Request] = None) -> None:
+async def _admin_authenticated(request: Request, creds: Optional[HTTPBasicCredentials] = Depends(security)) -> bool:
+    return _is_authed(creds, request)
+
+
+# Проверка выполняется и на публичных маршрутах логина и выхода.
+router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(_admin_authenticated)])
+
+
+def admin_auth(
+    authenticated: bool = Depends(_admin_authenticated), creds: Optional[HTTPBasicCredentials] = Depends(security)
+) -> str:
     """Гард для API-роутов: 401+Basic-challenge при отсутствии авторизации."""
     if not os.getenv("ADMIN_PASSWORD", ""):
         # Safety: if ADMIN_PASSWORD env not set, refuse all admin access
         raise HTTPException(status_code=503, detail="Admin not configured")
-    ip = _client_ip(request) if request is not None else "unknown"
-    # Basic Auth перебирали в обход троттлинга формы (~90 req/s, security
-    # review 11.2026). Теперь у формы и API один счётчик неудач на IP клиента.
-    if creds is not None and _is_locked(ip):
-        raise HTTPException(status_code=429, detail="Too many attempts")
-    if not _is_authed(creds, request):
-        if creds is not None:
-            _record_failed_login(ip)
+    if not authenticated:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Auth required",
             headers={"WWW-Authenticate": 'Basic realm="Botkin Admin"'},
         )
-
-
-def admin_auth(request: Request, creds: Optional[HTTPBasicCredentials] = Depends(security)) -> str:
-    _check_auth(creds, request)
     return creds.username if creds else "admin"
 
 
@@ -166,7 +162,10 @@ def _is_locked(ip: str) -> bool:
     """Сколько свежих неудачных попыток у IP — и не превышен ли лимит."""
     now = time.monotonic()
     recent = [t for t in _login_attempts.get(ip, []) if now - t < LOGIN_LOCKOUT_SECONDS]
-    _login_attempts[ip] = recent
+    if recent:
+        _login_attempts[ip] = recent
+    else:
+        _login_attempts.pop(ip, None)
     return len(recent) >= LOGIN_MAX_ATTEMPTS
 
 
@@ -621,9 +620,9 @@ def _login_page(error: str = "") -> str:
 
 
 @router.get("/login", response_class=HTMLResponse)
-async def admin_login_page(request: Request, creds: Optional[HTTPBasicCredentials] = Depends(security)):
+async def admin_login_page(authenticated: bool = Depends(_admin_authenticated)):
     # Уже авторизован (cookie/Basic) → на главную, форму не показываем.
-    if _is_authed(creds, request):
+    if authenticated:
         return RedirectResponse("/admin/", status_code=303)
     return HTMLResponse(content=_login_page())
 
@@ -658,9 +657,9 @@ async def admin_logout():
 
 
 @router.get("/", response_class=HTMLResponse)
-async def admin_index(request: Request, creds: Optional[HTTPBasicCredentials] = Depends(security)):
+async def admin_index(authenticated: bool = Depends(_admin_authenticated)):
     # Браузерный вход: нет сессии → форма логина (не нативный Basic-popup).
-    if not _is_authed(creds, request):
+    if not authenticated:
         return RedirectResponse("/admin/login", status_code=303)
     # Куку НЕ продлеваем на каждом заходе: срок считается от входа по паролю,
     # иначе утёкшую куку можно было бы держать живой бесконечно.
