@@ -227,8 +227,6 @@ tr:hover td{background:rgba(255,255,255,.02)}
 .muted{color:var(--mu)}.dim{color:#4a556b}
 button,select{font:inherit;background:var(--bg2);color:var(--fg);border:1px solid var(--bd);border-radius:6px;padding:6px 10px;cursor:pointer;transition:.15s}
 button:hover,select:hover{border-color:var(--b);background:var(--card)}
-button.primary{background:var(--b);border-color:var(--b);color:#fff;font-weight:500}
-button.primary:hover{background:#2563eb}
 button.danger{color:var(--r);border-color:rgba(255,59,109,.4)}
 button.danger:hover{background:rgba(255,59,109,.1)}
 button.ok{color:var(--g);border-color:rgba(0,255,157,.3)}
@@ -243,8 +241,6 @@ button.ok{color:var(--g);border-color:rgba(0,255,157,.3)}
 .bar>div{height:100%;background:var(--b);transition:width .3s}
 .bar.warn>div{background:var(--y)}.bar.crit>div{background:var(--r)}
 .flex{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
-.spinner{display:inline-block;width:14px;height:14px;border:2px solid var(--bd);border-top-color:var(--b);border-radius:50%;animation:s 0.8s linear infinite}
-@keyframes s{to{transform:rotate(360deg)}}
 .toast{position:fixed;bottom:24px;right:24px;background:var(--card);border:1px solid var(--bd);padding:12px 16px;border-radius:8px;max-width:320px}
 .toast.ok{border-color:var(--g)}.toast.err{border-color:var(--r)}
 .placeholder{padding:24px;text-align:center;color:var(--mu);background:var(--bg2);border:1px dashed var(--bd);border-radius:8px}
