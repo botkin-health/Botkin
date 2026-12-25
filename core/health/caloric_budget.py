@@ -235,12 +235,15 @@ def get_daily_budget(
         #   просел до ~4% дефицита при цели 15%). Если данные дня битые (частичный
         #   синк, BMR дня « среднего) — оставляем оценку по среднему и ставим флаг
         #   data_incomplete: UI не должен показывать «перебор» по мусорным данным.
+        #   Без часов ждать факта неоткуда: норма обычная, предупреждать не о чем.
         data_incomplete = False
+        from_day_fact = False
         real_today = datetime.now(user_tz).date()
         if today < real_today:
             fact = get_day_energy_fact(user_id, today, avg_bmr=bmr_avg, db=db)
             if fact["tdee"] and not fact["incomplete"]:
                 total_burned = fact["tdee"]
+                from_day_fact = True
                 has_garmin = True
                 if source_label == "adaptive":
                     # Цель посчитана от факта девайса — подпись «по вашим
@@ -248,7 +251,7 @@ def get_daily_budget(
                     source_label = device_source_label or "default"
                     tdee_days = None
             else:
-                data_incomplete = True
+                data_incomplete = device_source_label in ("garmin", "apple_health")
         else:
             actual_tdee = get_day_actual_tdee(user_id, today, db=db)
             if actual_tdee and actual_tdee > total_burned:
@@ -291,6 +294,8 @@ def get_daily_budget(
             # True для прошедшего дня с битым/частичным синком Garmin: цель — оценка
             # по среднему, вердикт «перебор» показывать нельзя.
             "data_incomplete": data_incomplete,
+            # True, если цель прошедшего дня посчитана от фактического расхода с часов.
+            "from_day_fact": from_day_fact,
         }
     except Exception as e:
         logger.warning(f"get_daily_budget failed: {e}")
@@ -345,7 +350,7 @@ def format_budget_line(user_id: int, for_date: Optional[date_type] = None, show_
     if b.get("data_incomplete"):
         icon = "⚠️"
         sq_fill = "🟧"
-        tail = "Garmin-данные дня неполные — итог оценочный"
+        tail = "данные с часов неполные — итог оценочный"
     elif remaining < 0:
         icon = "🔴"
         sq_fill = "🟥"
