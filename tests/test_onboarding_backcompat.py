@@ -11,7 +11,7 @@ from unittest.mock import patch, AsyncMock, MagicMock
 @patch("handlers.onboarding.send_message", new_callable=AsyncMock)
 @patch("handlers.onboarding.SessionLocal")
 async def test_legacy_step_remapped(MockSession, mock_send, _le):
-    """Юзер застрял на старом шаге 'wearables' → маппится на artifact→persona, не падает.
+    """Юзер застрял на старом шаге 'wearables' → анкета завершается, не падает.
 
     ('smoking' больше НЕ ремапится — это снова реальный шаг нового флоу.)
     """
@@ -24,12 +24,14 @@ async def test_legacy_step_remapped(MockSession, mock_send, _le):
         first_name="И",
         health_token=None,
         share_token=None,
+        sex="male",
+        height_cm=178,
     )
     db.query.return_value.filter_by.return_value.first.return_value = user
     from handlers.onboarding import process_onboarding_message
 
     await process_onboarding_message({"message": {"from": {"id": 999888}, "chat": {"id": 999888}, "text": "привет"}})
-    assert user.onboarding_step in ("persona", "done")
+    assert user.onboarding_step == "done"
     mock_send.assert_awaited()
 
 

@@ -1,9 +1,10 @@
 """Onboarding wizard — 7-question health profile setup.
 
 State machine stored in users.onboarding_step + users.onboarding_data (jsonb).
-Steps: goal → sex → age → height → weight → activity → smoking → artifact → persona → done.
-("artifact" is a transient pseudo-step: it renders the BMR/TDEE summary and
-immediately advances to "persona", it is never persisted as onboarding_step.)
+Steps: goal → sex → age → height → weight → activity → smoking → done.
+Сразу после последнего вопроса — одно сообщение: норма калорий и просьба прислать еду.
+Тон общения анкета не спрашивает (по умолчанию «заботливый врач», сменить — /persona);
+шаг "persona" остался только для тех, кто застрял на нём в старой версии.
 Курение спрашивается (влияет на PhenoAge/биовозраст) — последний квиз-вопрос.
 
 LEGACY_STEP_MAP remaps users stuck on old steps (name/birth_date/chronic/
@@ -17,7 +18,9 @@ Public API:
 - start_wizard(payload) — alias for process_onboarding_message (back-compat)
 """
 
+import html
 import logging
+import re
 import secrets
 import uuid
 from datetime import datetime
@@ -44,6 +47,8 @@ GOAL_MAP = {
 
 ACTIVITY_MAP = {
     # label_match_substring: (db_value, mifflin_multiplier)
+    "почти нет": ("sedentary", 1.2),
+    # подписи кнопок до 12.2026 — могли остаться у пользователя на экране
     "сидячий": ("sedentary", 1.2),
     "лёгкий": ("light", 1.375),
     "легкий": ("light", 1.375),
@@ -51,11 +56,36 @@ ACTIVITY_MAP = {
     "высокий": ("high", 1.725),
 }
 
-SMOKING_MAP = {
-    "никогда": "never",
-    "бросил": "former",
-    "курю": "current",
-}
+
+def _match_activity(text: str) -> Optional[tuple[str, float]]:
+    """Ответ на «сколько тренировок в неделю»: подпись кнопки или просто число."""
+    t = text.lower()
+    for key, value in ACTIVITY_MAP.items():
+        if key in t:
+            return value
+    m = re.fullmatch(r"\D*(\d{1,2})(?:\s*[-–—]\s*\d{1,2})?\D*", t)
+    if not m:
+        return None
+    n = int(m.group(1))
+    if n == 0:
+        return ("sedentary", 1.2)
+    if n <= 3:
+        return ("light", 1.375)
+    if n <= 5:
+        return ("moderate", 1.55)
+    return ("high", 1.725)
+
+
+def _match_smoking(text: str) -> Optional[str]:
+    """never / former / current. «да» и «нет» — только целиком: «никогда» содержит «да»."""
+    t = text.lower().strip(" .!")
+    if t == "нет" or "никогда" in t or "не кур" in t:
+        return "never"
+    if "раньше" in t or "бросил" in t:
+        return "former"
+    if t == "да" or "курю" in t:
+        return "current"
+    return None
 
 
 # ─── Telegram helpers ─────────────────────────────────────────────────────
@@ -85,10 +115,11 @@ def _kb(rows: list[list[str]], one_time: bool = True) -> dict:
     return {"keyboard": rows, "one_time_keyboard": one_time, "resize_keyboard": True}
 
 
-KB_SEX = _kb([["М", "Ж"]])
-KB_GOAL = _kb([["🔻 Похудеть", "⚖ Удержать форму"], ["💪 Набрать мышцы", "🛡 Долголетие/профилактика"]])
-KB_ACTIVITY = _kb([["🪑 Сидячий", "🚶 Лёгкий 1-3/нед"], ["🏃 Умеренный 4-5/нед", "🏋 Высокий 6+/нед"]])
-KB_SMOKING = _kb([["Никогда", "Бросил", "Курю"]])
+KB_SEX = _kb([["Мужской", "Женский"]])
+KB_GOAL = _kb([["🔻 Похудеть", "⚖ Удержать вес"], ["💪 Набрать мышцы", "🛡 Здоровье и долголетие"]])
+KB_WEIGHT = _kb([["Напишу позже"]])
+KB_ACTIVITY = _kb([["🪑 Почти нет", "🚶 1–3"], ["🏃 4–5", "🏋 6 и больше"]])
+KB_SMOKING = _kb([["Нет", "Раньше да", "Да"]])
 KB_PERSONA = _kb(
     [
         ["🩺 Заботливый врач", "💪 Строгий тренер"],
@@ -97,15 +128,28 @@ KB_PERSONA = _kb(
     ]
 )
 
-PROGRESS = {
-    "goal": "1/7",
-    "sex": "2/7",
-    "age": "3/7",
-    "height": "4/7",
-    "weight": "5/7",
-    "activity": "6/7",
-    "smoking": "7/7",
+# Тексты вопросов — один источник и для первого показа, и для повтора.
+QUESTIONS = {
+    "goal": "<b>1 из 7.</b> Чего хочешь добиться? Выбери кнопку внизу 👇",
+    "sex": "<b>2 из 7.</b> Твой пол? От него зависит норма калорий.",
+    "age": "<b>3 из 7.</b> Сколько тебе лет? Напиши числом.",
+    "height": "<b>4 из 7.</b> Какой у тебя рост в сантиметрах? Например, 172.",
+    "weight": "<b>5 из 7.</b> Сколько весишь сейчас, в килограммах? Можно примерно.",
+    "activity": "<b>6 из 7.</b> Сколько тренировок у тебя в обычную неделю?",
+    "smoking": "<b>7 из 7.</b> Последний вопрос: куришь? Это нужно для расчёта биологического возраста.",
 }
+QUESTION_KEYBOARDS = {
+    "goal": KB_GOAL,
+    "sex": KB_SEX,
+    "weight": KB_WEIGHT,
+    "activity": KB_ACTIVITY,
+    "smoking": KB_SMOKING,
+}
+
+
+async def _ask(chat_id: int, step: str) -> None:
+    await send_message(chat_id, QUESTIONS[step], reply_markup=QUESTION_KEYBOARDS.get(step))
+
 
 # Users who were mid-wizard on the old 10-step flow (name/birth_date/…/smoking/
 # chronic/wearables) get remapped onto the nearest equivalent new-flow step.
@@ -261,23 +305,27 @@ def _weight_forecast(goal_pct: int, tdee: float) -> dict:
     return {"kg_per_week": kg_per_week, "target_date": target_date}
 
 
+def _norm_line(goal: dict, goal_pct: int) -> str:
+    """Первая строка сообщения после анкеты: норма калорий, для похудения — темп."""
+    if not goal:
+        return "Готово! Норму посчитаю, когда узнаю вес. Напиши, например, «вес 74»."
+    line = f"Готово! Твоя норма — <b>{goal['goal_kcal']} ккал в день</b>."
+    kg_per_week = _weight_forecast(goal_pct, goal["tdee"])["kg_per_week"]
+    if kg_per_week:
+        pace = f"{kg_per_week:.1f}".replace(".", ",")
+        line += f" Если её держаться, уйдёт примерно {pace} кг в неделю."
+    return line
+
+
 async def _show_artifact(user, data: dict, chat_id: int, db) -> None:
+    """Считает норму, логирует E4 goal_computed и завершает анкету."""
     goal = _compute_goal(data, user)
-    goal_label = data.get("goal", "Удержать форму")
     if goal:
-        fc = _weight_forecast(data.get("goal_pct", 0), goal["tdee"])
-        line = (
-            f"Твоя цель: <b>{goal['goal_kcal']} ккал/день</b> ({goal_label}).\nBMR {goal['bmr']} · TDEE {goal['tdee']}."
-        )
-        if fc["kg_per_week"]:
-            line += f"\nПри таком темпе ≈ −{fc['kg_per_week']} кг/нед → −4 кг к {fc['target_date']}."
         try:
             user.bmr = float(goal["bmr"])
         except Exception:
             pass
-        data["weight_forecast"] = fc
-    else:
-        line = "Вес пока не указал — как взвесишься, напиши «вес 78», и я посчитаю норму калорий."
+        data["weight_forecast"] = _weight_forecast(data.get("goal_pct", 0), goal["tdee"])
     log_event(
         db,
         user_id=user.telegram_id,
@@ -286,21 +334,19 @@ async def _show_artifact(user, data: dict, chat_id: int, db) -> None:
         source=data.get("source") or None,
         meta={"goal_kcal": goal.get("goal_kcal")},
     )
-    user.onboarding_step = "persona"
     user.onboarding_data = data
-    db.commit()
-    await send_message(chat_id, f"Готово, {user.first_name}! 🎯\n{line}")
-    await send_message(chat_id, "И последнее — каким тоном мне с тобой общаться?", reply_markup=KB_PERSONA)
+    await _finish_onboarding(user, db, chat_id)
 
 
 async def _send_greeting_and_first_question(chat_id: int, user: "User") -> None:
-    name = user.first_name or "друг"
+    hello = f"Привет, {html.escape(user.first_name)}!" if user.first_name else "Привет!"
     await send_message(
         chat_id,
-        f"👋 Привет, {name}! Я Botkin — помощник по здоровью и питанию.\n"
-        "Со мной не надо учить команды — можно просто писать или говорить "
-        "словами (покажу в конце). Настроим твою цель за 7 вопросов.\n\n"
-        "<b>Цель · 1/7</b> Главная цель?",
+        f"{hello} Я Botkin. Пришли мне фото тарелки, и я посчитаю калории и белок. "
+        "Ещё можно спросить меня о здоровье, обычными словами.\n\n"
+        "Сначала семь коротких вопросов, это около минуты. По ним я посчитаю твою норму на день, "
+        "и сразу попробуем на твоей еде.\n\n"
+        f"{QUESTIONS['goal']}",
         reply_markup=KB_GOAL,
     )
 
@@ -320,12 +366,16 @@ async def _run_step(user: User, text: str, chat_id: int, db, prompt_only: bool =
     # ── Цель · 1/7 ───────────────────────────────────────────────
     if step == "goal":
         if prompt_only:
-            await send_message(chat_id, "<b>Цель · 1/7</b> Главная цель?", reply_markup=KB_GOAL)
+            await _ask(chat_id, "goal")
             return
         t = text.lower()
         match = next(((label, pct) for key, (label, pct) in GOAL_MAP.items() if key in t), None)
         if not match:
-            await send_message(chat_id, "Выбери одну из 4 кнопок", reply_markup=KB_GOAL)
+            await send_message(
+                chat_id,
+                "Пока понимаю только четыре варианта, они на кнопках внизу. Выбери самый близкий, потом можно поменять.",
+                reply_markup=KB_GOAL,
+            )
             return
         goal_label, goal_pct = match
         data["goal"] = goal_label
@@ -334,13 +384,13 @@ async def _run_step(user: User, text: str, chat_id: int, db, prompt_only: bool =
         user.onboarding_step = "sex"
         user.onboarding_data = data
         db.commit()
-        await send_message(chat_id, "<b>Пол · 2/7</b> Пол?", reply_markup=KB_SEX)
+        await _ask(chat_id, "sex")
         return
 
     # ── Пол · 2/7 ────────────────────────────────────────────────
     if step == "sex":
         if prompt_only:
-            await send_message(chat_id, "<b>Пол · 2/7</b> Пол?", reply_markup=KB_SEX)
+            await _ask(chat_id, "sex")
             return
         t = text.upper().strip()
         if t.startswith("М") or t.startswith("M"):
@@ -348,27 +398,27 @@ async def _run_step(user: User, text: str, chat_id: int, db, prompt_only: bool =
         elif t.startswith("Ж") or t.startswith("F"):
             sex = "female"
         else:
-            await send_message(chat_id, "Нажми кнопку М или Ж", reply_markup=KB_SEX)
+            await send_message(chat_id, "Нажми одну из двух кнопок внизу.", reply_markup=KB_SEX)
             return
         user.sex = sex
         data["sex"] = sex
         user.onboarding_step = "age"
         user.onboarding_data = data
         db.commit()
-        await send_message(chat_id, "<b>Возраст · 3/7</b> Сколько тебе лет? (число)")
+        await _ask(chat_id, "age")
         return
 
     # ── Возраст · 3/7 ────────────────────────────────────────────
     if step == "age":
         if prompt_only or not text:
-            await send_message(chat_id, "<b>Возраст · 3/7</b> Сколько тебе лет? (число)")
+            await _ask(chat_id, "age")
             return
         try:
             age = int(text)
             if not (10 <= age <= 100):
                 raise ValueError
         except ValueError:
-            await send_message(chat_id, "Введи число 10–100")
+            await send_message(chat_id, "Нужно число от 10 до 100, например 42.")
             return
         data["age"] = age
         from datetime import date as _date
@@ -377,38 +427,35 @@ async def _run_step(user: User, text: str, chat_id: int, db, prompt_only: bool =
         user.onboarding_step = "height"
         user.onboarding_data = data
         db.commit()
-        await send_message(chat_id, "<b>Рост · 4/7</b> Рост в см? (например, 178)")
+        await _ask(chat_id, "height")
         return
 
     # ── Рост · 4/7 ───────────────────────────────────────────────
     if step == "height":
         if prompt_only or not text:
-            await send_message(chat_id, "<b>Рост · 4/7</b> Рост в см? (например, 178)")
+            await _ask(chat_id, "height")
             return
         try:
             h = int(text)
             if not (100 <= h <= 230):
                 raise ValueError
         except ValueError:
-            await send_message(chat_id, "Введи число 100–230 (см)")
+            await send_message(chat_id, "Нужно число от 100 до 230, например 172.")
             return
         user.height_cm = h
         data["height_cm"] = h
         user.onboarding_step = "weight"
         user.onboarding_data = data
         db.commit()
-        await send_message(
-            chat_id,
-            "<b>Вес · 5/7</b> Текущий вес в кг? (если не знаешь — напиши «позже»)",
-        )
+        await _ask(chat_id, "weight")
         return
 
     # ── Вес · 5/7 ────────────────────────────────────────────────
     if step == "weight":
         if prompt_only or not text:
-            await send_message(chat_id, "<b>Вес · 5/7</b> Текущий вес в кг? (или «позже»)")
+            await _ask(chat_id, "weight")
             return
-        if text.lower() in ("позже", "не знаю", "later", "skip", "-", "пропустить"):
+        if text.lower() in ("напишу позже", "позже", "не знаю", "later", "skip", "-", "пропустить"):
             w = None
         else:
             try:
@@ -416,7 +463,11 @@ async def _run_step(user: User, text: str, chat_id: int, db, prompt_only: bool =
                 if not (30 <= w <= 300):
                     raise ValueError
             except ValueError:
-                await send_message(chat_id, "Введи число 30–300 (кг) или напиши «позже»")
+                await send_message(
+                    chat_id,
+                    "Нужно число от 30 до 300, например 74,5. Или нажми «Напишу позже».",
+                    reply_markup=KB_WEIGHT,
+                )
                 return
         data["weight_kg"] = w
         if w is not None:
@@ -436,18 +487,17 @@ async def _run_step(user: User, text: str, chat_id: int, db, prompt_only: bool =
         user.onboarding_step = "activity"
         user.onboarding_data = data
         db.commit()
-        await send_message(chat_id, "<b>Активность · 6/7</b> Уровень активности?", reply_markup=KB_ACTIVITY)
+        await _ask(chat_id, "activity")
         return
 
-    # ── Активность · 6/7 → артефакт → персона ─────────────────────
+    # ── Активность · 6/7 ─────────────────────────────────────────
     if step == "activity":
         if prompt_only:
-            await send_message(chat_id, "<b>Активность · 6/7</b> Уровень активности?", reply_markup=KB_ACTIVITY)
+            await _ask(chat_id, "activity")
             return
-        t = text.lower()
-        match = next(((lev, mult) for key, (lev, mult) in ACTIVITY_MAP.items() if key in t), None)
+        match = _match_activity(text)
         if not match:
-            await send_message(chat_id, "Выбери одну из 4 кнопок", reply_markup=KB_ACTIVITY)
+            await send_message(chat_id, "Выбери самый близкий вариант на кнопках.", reply_markup=KB_ACTIVITY)
             return
         level, mult = match
         data["activity_level"] = level
@@ -456,18 +506,17 @@ async def _run_step(user: User, text: str, chat_id: int, db, prompt_only: bool =
         user.onboarding_step = "smoking"
         user.onboarding_data = data
         db.commit()
-        await send_message(chat_id, "<b>Курение · 7/7</b> Куришь?", reply_markup=KB_SMOKING)
+        await _ask(chat_id, "smoking")
         return
 
-    # ── Курение · 7/7 → артефакт → персона (влияет на PhenoAge) ────
+    # ── Курение · 7/7 → норма и просьба о еде (влияет на PhenoAge) ──
     if step == "smoking":
         if prompt_only:
-            await send_message(chat_id, "<b>Курение · 7/7</b> Куришь?", reply_markup=KB_SMOKING)
+            await _ask(chat_id, "smoking")
             return
-        t = text.lower().strip()
-        sm = next((v for k, v in SMOKING_MAP.items() if k in t), None)
+        sm = _match_smoking(text)
         if not sm:
-            await send_message(chat_id, "Выбери одну кнопку", reply_markup=KB_SMOKING)
+            await send_message(chat_id, "Выбери один из трёх вариантов внизу.", reply_markup=KB_SMOKING)
             return
         user.smoking_status = sm
         data["smoking"] = sm
@@ -478,7 +527,7 @@ async def _run_step(user: User, text: str, chat_id: int, db, prompt_only: bool =
             track=data.get("track"),
             source=data.get("source") or None,
         )
-        await _show_artifact(user, data, chat_id, db)  # ставит step="persona", логирует E4
+        await _show_artifact(user, data, chat_id, db)  # логирует E4 и завершает анкету
         return
 
     # ── Артефакт (self-heal, если onboarding_step застрял на "artifact") ──
@@ -486,7 +535,7 @@ async def _run_step(user: User, text: str, chat_id: int, db, prompt_only: bool =
         await _show_artifact(user, data, chat_id, db)
         return
 
-    # ── Персона (тон агента) → финал ──────────────────────────────
+    # ── Персона: в новой анкете не спрашиваем, шаг для застрявших ──
     if step == "persona":
         from core.personas import PERSONAS, DEFAULT_PERSONA
 
@@ -534,13 +583,12 @@ async def _run_step(user: User, text: str, chat_id: int, db, prompt_only: bool =
 
 
 async def _finish_onboarding(user, db, chat_id: int) -> None:
-    """Финал онбординга: токены, step=done, first_food_pending, демо-приглашение.
+    """Финал онбординга: токены, step=done, first_food_pending и ОДНО сообщение —
+    норма калорий + просьба прислать еду.
 
-    Калории уже посчитаны и показаны в артефакте (_show_artifact) — тут только
-    выдаём токены и передаём эстафету в чат-first демо логирования еды.
+    Анализы, болезни и лекарства спрашиваем позже, после первой сохранённой еды
+    (handlers.first_food). Про кнопку «Сохранить» говорим здесь обязательно (#436).
     """
-    from core.personas import get_persona
-
     data = dict(user.onboarding_data or {})
     if not user.health_token:
         user.health_token = f"hvt_{user.telegram_id}_{secrets.token_hex(16)}"
@@ -550,20 +598,17 @@ async def _finish_onboarding(user, db, chat_id: int) -> None:
     user.onboarding_step = "done"
     user.onboarding_data = data
     db.commit()
-    persona = get_persona(data.get("persona"))
+    norm = _norm_line(_compute_goal(data, user), data.get("goal_pct", 0))
     await send_message(
         chat_id,
-        f"Принято — буду в манере «{persona.display}».\n\n"
-        "Теперь главное: просто напиши или сфоткай, что ел. "
-        "Например «овсянка на молоке и кофе». Попробуй прямо сейчас 👇\n\n"
-        "⚠️ Важно: после этого пришлю карточку с распознанными калориями и БЖУ — "
-        "её нужно подтвердить кнопкой «✅ Сохранить», иначе запись никуда не попадёт. "
-        "Просто отправить фото или текст — недостаточно, это ещё черновик.\n\n"
-        "Чтобы советы были точнее (по желанию):\n"
-        "📂 просто пришли фото или PDF анализа или заключения врача — сам разберу и предложу сохранить, "
-        "команда не нужна · ⌚ есть часы/тонометр — напиши какие, подскажу как подключить · 💊 добавки\n"
-        "🩺 расскажи о хронических болячках и постоянных лекарствах — прямо в чат, "
-        "буду учитывать в советах",
+        f"{norm}\n\n"
+        "Теперь сфоткай, что ешь сейчас, или напиши, что было в последний раз. "
+        "Например: «омлет из двух яиц, тост с маслом, кофе с молоком».\n\n"
+        "В ответ придёт карточка:\n"
+        "<i>Омлет, тост, кофе · около 350 ккал\n"
+        "Белки 18 г · жиры 22 г · углеводы 20 г</i>\n\n"
+        "Проверь её и нажми «✅ Сохранить», иначе запись пропадёт.",
+        reply_markup={"remove_keyboard": True},
     )
 
 

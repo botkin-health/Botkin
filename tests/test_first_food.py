@@ -26,7 +26,7 @@ async def test_celebrates_and_clears_flag_when_pending(MockSession, mock_le):
     assert user.onboarding_data.get("first_food_pending") is not True
     # празднующая строка отправлена
     message.answer.assert_awaited()
-    assert "команд" in message.answer.call_args.args[0].lower()
+    assert "анализ" in message.answer.call_args.args[0].lower()
 
 
 @pytest.mark.asyncio
@@ -77,7 +77,7 @@ async def test_celebrates_when_thread_reports_pending(mock_to_thread):
     await record_first_food(10, message)
 
     message.answer.assert_awaited_once()
-    assert "команд" in message.answer.call_args.args[0].lower()
+    assert "анализ" in message.answer.call_args.args[0].lower()
 
 
 @pytest.mark.asyncio
@@ -95,3 +95,39 @@ async def test_photo_save_calls_record_first_food(monkeypatch):
     msg = object()
     await photo._maybe_record_first_food(777, msg)
     assert called["uid"] == 777
+
+
+@pytest.mark.asyncio
+async def test_celebration_asks_for_health_profile():
+    """Болезни и лекарства спрашиваем здесь: из сообщения после анкеты они убраны."""
+    from handlers.first_food import _CELEBRATION
+
+    low = _CELEBRATION.lower()
+    assert "хроническ" in low and "лекарств" in low
+    assert "/doc" not in low
+
+
+@pytest.mark.asyncio
+@patch("handlers.first_food.log_event")
+@patch("handlers.first_food.SessionLocal")
+async def test_food_card_shown_logged(MockSession, mock_le):
+    db = MagicMock()
+    MockSession.return_value = db
+    from handlers.first_food import record_food_card_shown
+
+    await record_food_card_shown(11, "photo")
+
+    assert mock_le.call_args.kwargs == {"user_id": 11, "event": "food_card_shown", "meta": {"via": "photo"}}
+    db.commit.assert_called_once()
+
+
+@pytest.mark.asyncio
+@patch("handlers.first_food.SessionLocal")
+async def test_food_card_shown_never_raises(MockSession):
+    db = MagicMock()
+    db.commit.side_effect = RuntimeError("db down")
+    MockSession.return_value = db
+    from handlers.first_food import record_food_card_shown
+
+    await record_food_card_shown(12, "text")
+    db.close.assert_called_once()

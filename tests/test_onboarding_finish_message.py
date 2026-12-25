@@ -28,6 +28,8 @@ async def test_finish_onboarding_explains_confirm_step(mock_send):
     user = MagicMock(
         telegram_id=999888,
         onboarding_data={"persona": None},
+        sex="female",
+        height_cm=170,
         health_token=None,
         share_token=None,
     )
@@ -52,6 +54,8 @@ async def test_finish_onboarding_keeps_call_to_action(mock_send):
     user = MagicMock(
         telegram_id=999889,
         onboarding_data={"persona": None},
+        sex="female",
+        height_cm=170,
         health_token=None,
         share_token=None,
     )
@@ -65,7 +69,8 @@ async def test_finish_onboarding_keeps_call_to_action(mock_send):
 @pytest.mark.asyncio
 @patch("handlers.onboarding.send_message", new_callable=AsyncMock)
 async def test_finish_onboarding_does_not_require_doc_command(mock_send):
-    """#439/#441/#449: анализы теперь распознаются автоматически без /doc —
+    """#439/#441/#449: анализы распознаются автоматически без /doc. С 12.2026
+    сообщение после анкеты просит только еду, про анализы — после первой записи.
 
     финальное сообщение не должно учить новичка команде, которая больше не
     нужна (прецедент этой сессии: подруге Ники объясняли устаревшую /doc,
@@ -76,6 +81,8 @@ async def test_finish_onboarding_does_not_require_doc_command(mock_send):
     user = MagicMock(
         telegram_id=999890,
         onboarding_data={"persona": None},
+        sex="female",
+        height_cm=170,
         health_token=None,
         share_token=None,
     )
@@ -84,7 +91,7 @@ async def test_finish_onboarding_does_not_require_doc_command(mock_send):
 
     sent_text = mock_send.call_args[0][1]
     assert "/doc" not in sent_text
-    assert "анализ" in sent_text.lower()
+    assert "анализ" not in sent_text.lower()
 
 
 if __name__ == "__main__":
