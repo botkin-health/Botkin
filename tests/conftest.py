@@ -180,6 +180,7 @@ def mock_session_local(test_db):
     patches = [
         patch("core.health.supplements.SessionLocal", return_value=test_db),
         patch("services.nutrition_service.SessionLocal", return_value=test_db),
+        patch("database.SessionLocal", return_value=test_db),
         patch("core.health.weekly_nutrition.SessionLocal", return_value=test_db),
         patch("core.health.garmin_data.SessionLocal", return_value=test_db),
     ]

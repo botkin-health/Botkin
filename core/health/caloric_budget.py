@@ -144,7 +144,7 @@ def get_daily_budget(
 
         # ── Resolve BMR + activity by source priority ──────────────────────────
         # 'manual'    → user's Mifflin-St Jeor params (bmr_override + activity_avg_override)
-        # 'auto'      → Garmin (14-day avg) > Apple Health (14-day avg) > анкета > default
+        # 'auto'      → Garmin (14-day avg) > Apple Health (14-day avg) > /setup_calories > анкета > default
         bmr_avg = None
         total_avg = None
         source_label = None  # 'garmin' | 'apple_health' | 'manual' | 'quiz' | 'default'
@@ -197,8 +197,16 @@ def get_daily_budget(
         if not total_avg:
             from core.health.quiz_tdee import estimate_quiz_tdee
 
-            quiz = estimate_quiz_tdee(db, get_user_by_telegram_id(db, user_id), s, on_date=today)
-            if quiz:
+            user = get_user_by_telegram_id(db, user_id)
+            quiz = estimate_quiz_tdee(db, user, s, on_date=today)
+            if user and user.bmr and user.avg_active_calories:
+                # /setup_calories: человек сам назвал обмен и активные. Одного bmr мало —
+                # его пишет и анкета.
+                bmr_avg = round(user.bmr)
+                total_burned = user.bmr + user.avg_active_calories
+                total_avg = device_total_avg = round(total_burned)
+                source_label = "manual"
+            elif quiz:
                 total_burned = quiz["tdee"]  # без округления: норма сходится с анкетой до ккал
                 bmr_avg = round(quiz["bmr"])
                 total_avg = device_total_avg = round(quiz["tdee"])
@@ -273,6 +281,8 @@ def get_daily_budget(
             "bmr_avg": bmr_avg,
             "activity_avg": activity_avg,
             "tdee_avg": total_avg,
+            # Расход, от которого посчитан target (с учётом факта дня и today-boost).
+            "tdee_used": round(total_burned),
             "bmr_source": source_label,  # 'adaptive' | 'garmin' | 'apple_health' | 'manual' | 'quiz' | 'default'
             # Сколько полных дней лога питания легло в адаптивную оценку
             # (для подписи «по вашим данным за N дней»); None для других источников.
@@ -349,7 +359,7 @@ def format_budget_line(user_id: int, for_date: Optional[date_type] = None, show_
         sq_fill = "🟩"
         tail = f"осталось {remaining} ккал"
 
-    hint = "" if b["has_garmin"] or b.get("bmr_source") == "quiz" else " (≈ среднее)"
+    hint = "" if b["has_garmin"] or b.get("bmr_source") in ("quiz", "manual") else " (≈ среднее)"
     today = datetime.now(get_user_tz(user_id)).date()
     yesterday = today - timedelta(days=1)
     if for_date is None or for_date == today:
