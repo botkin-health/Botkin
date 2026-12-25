@@ -14,7 +14,36 @@ from database.models import User, log_event
 
 logger = logging.getLogger(__name__)
 
-_CELEBRATION = "🎉 Видишь — я посчитал сам, безо всяких команд. Так можно всегда: пиши текстом, шли фото или голосовое."
+_CELEBRATION = (
+    "🎉 Первая запись есть! Дальше так же: фото, текст или голосовое.\n\n"
+    "Когда будет время, пришли фото или PDF анализов, я их разберу. "
+    "И напиши, если есть хронические болезни или постоянные лекарства, я учту их в советах.\n\n"
+    "Тон общения можно сменить командой /persona."
+)
+
+
+def _record_food_card_shown_sync(telegram_user_id: int, via: str) -> None:
+    db = SessionLocal()
+    try:
+        log_event(db, user_id=telegram_user_id, event="food_card_shown", meta={"via": via})
+        db.commit()
+    except Exception:
+        logger.exception("record_food_card_shown failed for %s", telegram_user_id)
+        try:
+            db.rollback()
+        except Exception:
+            pass
+    finally:
+        db.close()
+
+
+async def record_food_card_shown(telegram_user_id: int, via: str) -> None:
+    """Пользователь увидел карточку еды «Сохранить / Отмена». via: "photo" | "text".
+
+    Пишется на каждую показанную карточку, для воронки считать уникальных людей. Без этого
+    черновик, брошенный без нажатия кнопки, исчезает бесследно и неотличим от
+    «человек вообще не прислал еду». Ошибки глотаем — карточка уже отправлена."""
+    await asyncio.to_thread(_record_food_card_shown_sync, telegram_user_id, via)
 
 
 def _record_first_food_sync(telegram_user_id: int) -> bool:

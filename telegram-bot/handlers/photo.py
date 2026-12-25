@@ -78,7 +78,7 @@ router = Router()
 
 
 from handlers.callbacks import MealConfirmationCallback, SupplementConfirmationCallback, WeightConfirmationCallback
-from handlers.first_food import record_first_food
+from handlers.first_food import record_first_food, record_food_card_shown
 from handlers.meal_preview import CONFIRM_HINT
 from webhook.nutrition_slots import SLOTS, slot_center_time, slot_from_time, slot_label_ru
 
@@ -591,6 +591,7 @@ async def process_photos_list(
                 await processing_msg.edit_text(response, parse_mode="HTML", reply_markup=builder.as_markup())
             else:
                 await message.answer(response, parse_mode="HTML", reply_markup=builder.as_markup())
+            await record_food_card_shown(int(user_id), "photo")
             return
 
         else:
@@ -1831,6 +1832,7 @@ async def handle_description(
     keyboard = meal_confirm_keyboard(is_plan=is_plan)
 
     await safe_edit_text(processing_message, response, parse_mode="HTML", reply_markup=keyboard)
+    await record_food_card_shown(int(user_id), "photo")
 
 
 def dish_weight_from_components(items: list, key: str) -> Optional[float]:
@@ -2090,6 +2092,7 @@ async def handle_menu_photo(message: Message, menu_data: dict, photo_path: Path,
         await processing_message.edit_text(response, parse_mode="HTML", reply_markup=keyboard)
     else:
         await message.answer(response, parse_mode="HTML", reply_markup=keyboard)
+    await record_food_card_shown(int(user_id), "photo")
 
 
 # Импортируем logger

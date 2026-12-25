@@ -17,6 +17,7 @@ from aiogram.types import Message
 from aiogram.fsm.context import FSMContext
 from aiogram.filters import StateFilter
 
+from handlers.first_food import record_food_card_shown
 from services.state import state_manager
 from services.state_helpers import build_meal_state_data
 
@@ -204,6 +205,7 @@ async def show_agent_meal_preview(message: Message, user_id: str, preview: dict,
         with_macros=True,
     )
     sent = await message.answer(response, parse_mode="HTML", reply_markup=meal_confirm_keyboard(is_plan=is_plan))
+    await record_food_card_shown(int(user_id), "text")
     preview_message_id = getattr(sent, "message_id", None)
     if preview_message_id is not None:
         new_state.data = {**new_state.data, "preview_message_id": preview_message_id}
@@ -1509,6 +1511,7 @@ async def handle_text_message(message: Message, user_id: int, state: FSMContext,
             keyboard = meal_confirm_keyboard(is_plan=is_plan)
 
             sent_msg = await processing_msg.edit_text(response, parse_mode="HTML", reply_markup=keyboard)
+            await record_food_card_shown(int(user_id), "text")
             # #427: см. комментарий в ветке одиночной еды — processing_msg тут
             # тоже typing-indicator shim, id превью узнаём после отправки.
             preview_message_id = getattr(sent_msg, "message_id", None)
@@ -1701,6 +1704,7 @@ async def handle_text_message(message: Message, user_id: int, state: FSMContext,
             keyboard = meal_confirm_keyboard(is_plan=is_plan)
 
             sent_msg = await processing_msg.edit_text(response, parse_mode="HTML", reply_markup=keyboard)
+            await record_food_card_shown(int(user_id), "text")
             # #427: processing_msg — это typing-indicator shim (_Replier), а не
             # заранее отправленное "Анализирую..." сообщение (как в photo.py),
             # поэтому id превью узнаём только ПОСЛЕ отправки и дописываем в
@@ -1778,6 +1782,7 @@ async def handle_text_message(message: Message, user_id: int, state: FSMContext,
                 callback_data=MealConfirmationCallback(action="cancel", meal_type="regular").pack(),
             )
             await processing_msg.edit_text(response, parse_mode="HTML", reply_markup=builder.as_markup())
+            await record_food_card_shown(int(user_id), "text")
             return
 
         else:

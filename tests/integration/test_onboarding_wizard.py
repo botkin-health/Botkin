@@ -9,6 +9,8 @@ from unittest.mock import patch, AsyncMock, MagicMock
 
 
 def _mk_user(step, data=None, **kw):
+    kw.setdefault("sex", "male")
+    kw.setdefault("height_cm", 178)
     return MagicMock(
         telegram_id=999888,
         onboarding_step=step,
@@ -35,7 +37,7 @@ async def test_new_user_starts_at_goal_quiz(MockSession, mock_send, _le):
     created = db.add.call_args.args[0]
     assert created.onboarding_step == "goal"
     txt = mock_send.call_args.args[1].lower()
-    assert "привет" in txt and "цель" in txt  # приветствие + первый вопрос
+    assert "привет" in txt and "1 из 7" in txt  # приветствие + первый вопрос
 
 
 @pytest.mark.asyncio
@@ -64,7 +66,7 @@ async def test_activity_advances_to_smoking(MockSession, mock_send, _le):
 @patch("handlers.onboarding.log_event")
 @patch("handlers.onboarding.send_message", new_callable=AsyncMock)
 @patch("handlers.onboarding.SessionLocal")
-async def test_smoking_step_computes_artifact_and_advances_to_persona(MockSession, mock_send, mock_le):
+async def test_smoking_step_computes_norm_and_finishes(MockSession, mock_send, mock_le):
     db = MagicMock()
     MockSession.return_value = db
     user = _mk_user(
@@ -83,10 +85,13 @@ async def test_smoking_step_computes_artifact_and_advances_to_persona(MockSessio
     from handlers.onboarding import process_onboarding_message
 
     await process_onboarding_message({"message": {"from": {"id": 999888}, "chat": {"id": 999888}, "text": "Никогда"}})
-    assert user.onboarding_step == "persona"
+    assert user.onboarding_step == "done"
     assert user.smoking_status == "never"  # захвачено для PhenoAge
-    joined = " ".join(c.args[1] for c in mock_send.call_args_list)
-    assert "ккал/день" in joined  # артефакт цели показан
+    # одно сообщение: норма + просьба прислать еду, без вопроса о тоне
+    mock_send.assert_awaited_once()
+    sent = mock_send.call_args.args[1]
+    assert "ккал в день" in sent and "кг в неделю" in sent
+    assert "сфоткай" in sent.lower() and "тон" not in sent.lower().split()
     # E3 quiz_completed и E4 goal_computed залогированы после курения
     events = [c.kwargs.get("event") or c.args[2] for c in mock_le.call_args_list]
     assert "quiz_completed" in str(events) and "goal_computed" in str(events)
@@ -125,7 +130,7 @@ async def test_persona_choice_finishes_and_sets_demo_flag(MockSession, mock_send
     assert user.onboarding_data["first_food_pending"] is True
     assert user.health_token and user.health_token.startswith("hvt_999888_")
     joined = " ".join(c.args[1] for c in mock_send.call_args_list).lower()
-    assert "напиши" in joined and "ел" in joined  # демо-приглашение
+    assert "сфоткай" in joined  # демо-приглашение
     events = [str(c) for c in mock_le.call_args_list]
     assert any("persona_selected" in e for e in events)
 

@@ -1013,9 +1013,9 @@ async def api_llm_usage(days: int = 7, _: str = Depends(admin_auth)) -> JSONResp
 
 _FUNNEL_STAGES = [
     "onboarding_started",
-    "persona_selected",
     "quiz_completed",
     "goal_computed",
+    "food_card_shown",
     "first_food_logged",
     "first_agent_question",
 ]
