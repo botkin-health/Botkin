@@ -35,10 +35,16 @@ def calculate_targets(
     today_tdee: Optional[float] = None,
     today_tdee_final: bool = False,
     adaptive_tdee: Optional[float] = None,
+    quiz_tdee: Optional[float] = None,
+    goal_pct: Optional[int] = None,
 ) -> Dict:
     """
     Рассчитывает целевые калории и макросы.
-    Источники TDEE: adaptive_tdee > user.bmr+user.avg_active > stats/avg_tdee > fallback.
+    Источники TDEE: adaptive_tdee > quiz_tdee > user.bmr+user.avg_active > stats/avg_tdee > fallback.
+
+    quiz_tdee: расход по ответам анкеты (core/health/quiz_tdee.py). Вызывающий передаёт
+        его, только когда нет носимых данных и ручной настройки /setup_calories.
+    goal_pct: цель со знаком (-15 / 0 / +10) вместо дефицита по умолчанию.
 
     adaptive_tdee: maintenance, выведенный из собственных данных питания и веса
         (core/health/adaptive_tdee.py, метод MacroFactor). Приоритетнее девайсов
@@ -61,6 +67,9 @@ def calculate_targets(
     weight = settings["weight_kg"]
     deficit_pct = settings["deficit_pct"]
 
+    if goal_pct is not None:
+        deficit_pct = -goal_pct / 100
+
     # Вес: user.target_weight > ENV > дефолт
     if user and getattr(user, "target_weight_kg", None) and user.target_weight_kg > 0:
         weight = user.target_weight_kg
@@ -76,6 +85,9 @@ def calculate_targets(
     if adaptive_tdee is not None:
         estimated_tdee = float(adaptive_tdee)
         logger.info(f"[targets] TDEE адаптивный (питание+вес): {estimated_tdee:.0f}")
+    elif quiz_tdee:
+        estimated_tdee = float(quiz_tdee)
+        logger.info(f"[targets] TDEE по анкете: {estimated_tdee:.0f}")
     # 1. Ручные настройки пользователя (BMR + активные)
     elif user and getattr(user, "bmr", None) and user.bmr and user.bmr > 500:
         bmr_val = float(user.bmr)
@@ -120,8 +132,8 @@ def calculate_targets(
     if actual_deficit > max_deficit:
         target_calories = round(estimated_tdee - max_deficit)
 
-    # Проверка на превышение TDEE
-    if target_calories > estimated_tdee:
+    # Проверка на превышение TDEE (при цели «набор» превышение и нужно)
+    if deficit_pct >= 0 and target_calories > estimated_tdee:
         target_calories = round(estimated_tdee)
 
     # 2. Считаем макросы

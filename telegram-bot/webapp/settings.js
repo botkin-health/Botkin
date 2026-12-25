@@ -316,6 +316,7 @@ const SOURCE_LABEL = {
   garmin: 'с часов Garmin, ежедневно',
   apple_health: 'из Apple Health, ежедневно',
   manual: 'по твоим параметрам',
+  quiz: 'по ответам анкеты и весу',
   default: 'укажи свои параметры',
 };
 let bmrState = null;  // last fetched /api/profile/bmr
@@ -369,8 +370,12 @@ function populateBmrForm() {
     const tag = (r.source === 'apple_health') ? '✓ используется' : (av.garmin ? 'резерв' : 'доступно');
     lines.push(`<div><strong>Apple Health</strong> — ${tag}${r.source === 'apple_health' && r.bmr ? ` · ${r.bmr} ккал` : ''}</div>`);
   }
-  if (!av.garmin && !av.apple_health) {
-    lines.push(`<div class="muted">Нет данных с часов. Используется среднее по умолчанию (~2150 ккал).</div>`);
+  if (!av.garmin && !av.apple_health && r.source !== 'adaptive') {
+    if (r.source === 'quiz') {
+      lines.push(`<div class="muted">Нет данных с часов. Расход посчитан по ответам анкеты и последнему весу: ${r.tdee} ккал.</div>`);
+    } else {
+      lines.push(`<div class="muted">Нет данных с часов. Используется среднее по умолчанию (~2150 ккал).</div>`);
+    }
     lines.push(`<div class="muted" style="margin-top:6px">Подключи Garmin или Apple Health, либо переключи на «Ручной» и введи параметры.</div>`);
   }
   document.getElementById('bmr-auto-info').innerHTML = lines.join('');

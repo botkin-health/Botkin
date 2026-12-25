@@ -3,6 +3,7 @@
 Three modes for BMR:
   • Garmin / Apple Health (auto): live from wearable; bot shows source badge.
   • Manual (Mifflin-St Jeor): user enters height / weight / age / sex / activity.
+  • Quiz: Mifflin-St Jeor по ответам анкеты и последнему весу (core/health/quiz_tdee.py).
   • Default fallback: 2150 ккал when nothing else available.
 
 Endpoints:
@@ -15,6 +16,7 @@ from datetime import date as date_cls, timedelta
 from typing import Optional, Literal
 
 # Date/age math — в таймзоне пользователя (fallback Москва; сервер крутится в UTC).
+from core.health.quiz_tdee import ACTIVITY_MULTIPLIERS, mifflin_bmr  # noqa: E402
 from core.infra.tz import now_in_user_tz  # noqa: E402
 
 
@@ -33,18 +35,12 @@ router = APIRouter()
 
 # ── Mifflin-St Jeor + PAL ────────────────────────────────────────────────────
 
-PAL_MULTIPLIERS = {
-    "sedentary": 1.2,  # офис, минимум движения
-    "light": 1.375,  # бытовая ходьба, без спорта
-    "moderate": 1.55,  # 3–5 тренировок/неделя
-    "high": 1.725,  # ежедневные тренировки
-}
+PAL_MULTIPLIERS = ACTIVITY_MULTIPLIERS
 
 
 def mifflin_st_jeor(sex: str, weight_kg: float, height_cm: float, age: int) -> int:
     """Returns BMR in kcal/day. sex in {'male','female'}."""
-    base = 10 * weight_kg + 6.25 * height_cm - 5 * age
-    return round(base + 5) if sex == "male" else round(base - 161)
+    return round(mifflin_bmr(sex, weight_kg, height_cm, age))
 
 
 # ── Schemas ──────────────────────────────────────────────────────────────────
@@ -127,7 +123,7 @@ async def get_bmr(tg_user: dict = Depends(get_tg_user)):
         return {
             "selected_source": (s.bmr_source if s else "auto"),  # 'auto' | 'manual'
             "resolved": {
-                "source": resolved_source,  # 'garmin' | 'apple_health' | 'manual' | 'default'
+                "source": resolved_source,  # 'adaptive' | 'garmin' | 'apple_health' | 'manual' | 'quiz' | 'default'
                 "bmr": resolved_bmr,
                 "activity": resolved_activity,
                 "tdee": resolved_tdee,

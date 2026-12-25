@@ -219,7 +219,15 @@ async def cmd_day(message: Message, user_id: int):
         today_active_r = round(active_calories)
         target_cal = targets["calories"]
 
-        deficit_pct = round((1 - 0.85) * 100)  # 15%
+        goal_pct = targets.get("goal_pct")
+        if goal_pct is None:
+            goal_pct = -15
+        if goal_pct < 0:
+            goal_label = f"дефицит −{-goal_pct}%"
+        elif goal_pct > 0:
+            goal_label = f"профицит +{goal_pct}%"
+        else:
+            goal_label = "удержание веса"
         # Завершённый день: цель посчитана от факта дня (см. get_day_stats),
         # подписываем это явно, чтобы цифра не расходилась с (BMR+ср.актив)×0.85.
         is_past_day = today_date < real_today
@@ -235,12 +243,12 @@ async def cmd_day(message: Message, user_id: int):
             energy_line = (
                 f"💤 {avg_bmr} ккал — базовый расход\n"
                 f"{active_line}\n"
-                f"🎯 {target_cal} ккал — цель (дефицит −{deficit_pct}%{goal_suffix})"
+                f"🎯 {target_cal} ккал — цель ({goal_label}{goal_suffix})"
             )
         else:
             energy_line = (
                 f"🏃 {today_active_r} ккал — активность сегодня\n"
-                f"🎯 {target_cal} ккал — цель (дефицит −{deficit_pct}%{goal_suffix})"
+                f"🎯 {target_cal} ккал — цель ({goal_label}{goal_suffix})"
             )
 
         # --- Calorie bar ---

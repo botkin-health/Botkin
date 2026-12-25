@@ -1,0 +1,141 @@
+"""Норма калорий без носимых устройств: анкета, дневник и /day дают одно число.
+
+Раньше дневник брал для всех 2150 ккал, /day — «обмен + 250» и всегда −15%,
+а анкета считала по ответам: новичок видел 1688, а через минуту 1828.
+"""
+
+import sys
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "telegram-bot"))
+
+from core.health.caloric_budget import format_budget_line, get_daily_budget  # noqa: E402
+from core.health.quiz_tdee import estimate_quiz_tdee  # noqa: E402
+from database.models import ActivityLog, User, UserSettings, Weight  # noqa: E402
+
+UID = 555001
+
+
+def _person(db, goal_pct=-15, sex="female", weight=70.0, level="light", mult=1.375, **user_kw):
+    data = {
+        "sex": sex,
+        "age": 35,
+        "height_cm": 168,
+        "weight_kg": weight,
+        "activity_level": level,
+        "activity_multiplier": mult,
+        "goal_pct": goal_pct,
+    }
+    fields = dict(
+        telegram_id=UID,
+        first_name="Т",
+        sex=sex,
+        height_cm=168,
+        birth_date=date(date.today().year - 35, 1, 1),
+        onboarding_data=data,
+    )
+    fields.update(user_kw)
+    user = User(**fields)
+    db.add(user)
+    db.flush()
+    db.add(UserSettings(user_id=UID, calorie_goal_pct=goal_pct, activity_level=level))
+    db.add(Weight(user_id=UID, measured_at=datetime.now(timezone.utc), weight=weight, source="onboarding"))
+    db.commit()
+    return user
+
+
+def _budget(db):
+    with (
+        patch("database.SessionLocal", return_value=db),
+        patch("core.health.caloric_budget.get_user_tz", return_value=timezone.utc),
+        patch.object(db, "close"),
+    ):
+        return get_daily_budget(UID)
+
+
+def _day(db):
+    from services.nutrition_service import NutritionService
+
+    with (
+        patch("services.nutrition_service.SessionLocal", return_value=db),
+        patch("core.infra.tz.get_user_tz", return_value=timezone.utc),
+        patch.object(db, "close"),
+    ):
+        return NutritionService(user_id=UID).get_day_stats(datetime.now(timezone.utc).date())
+
+
+@pytest.mark.parametrize("goal_pct", [-15, 0, 10])
+@pytest.mark.parametrize("sex", ["female", "male"])
+@pytest.mark.parametrize("level,mult", [("sedentary", 1.2), ("high", 1.725)])
+def test_quiz_diary_and_day_agree(test_db, goal_pct, sex, level, mult):
+    from handlers.onboarding import _compute_goal
+
+    user = _person(test_db, goal_pct=goal_pct, sex=sex, level=level, mult=mult)
+    quiz = _compute_goal(user.onboarding_data, user)
+    user.bmr = float(quiz["bmr"])  # так делает анкета
+    test_db.commit()
+
+    budget = _budget(test_db)
+    assert budget["target"] == quiz["goal_kcal"]
+    assert budget["bmr_source"] == "quiz"
+    assert budget["bmr_avg"] == quiz["bmr"]
+    assert _day(test_db)["targets"]["calories"] == quiz["goal_kcal"]
+
+
+def test_norm_follows_latest_weight(test_db):
+    _person(test_db)
+    before = _budget(test_db)["target"]
+    test_db.add(
+        Weight(user_id=UID, measured_at=datetime.now(timezone.utc) + timedelta(minutes=1), weight=60.0, source="manual")
+    )
+    test_db.commit()
+    assert _budget(test_db)["target"] == pytest.approx(before - 100 * 1.375 * 0.85, abs=1)
+
+
+def test_unknown_answers_keep_default(test_db):
+    """Пол не указан явно (users.sex по умолчанию male) — не додумываем."""
+    user = _person(test_db, sex="male")
+    user.onboarding_data = {k: v for k, v in user.onboarding_data.items() if k != "sex"}
+    test_db.commit()
+    assert estimate_quiz_tdee(test_db, user) is None
+    b = _budget(test_db)
+    assert (b["bmr_source"], b["target"]) == ("default", round(2150 * 0.85))
+
+
+def test_wearable_wins_over_quiz(test_db):
+    _person(test_db)
+    today = datetime.now(timezone.utc).date()
+    for i in range(1, 8):
+        test_db.add(
+            ActivityLog(
+                user_id=UID,
+                date=today - timedelta(days=i),
+                total_calories=2600,
+                bmr_calories=1500,
+                active_calories=1100,
+                source="garmin",
+            )
+        )
+    test_db.commit()
+    b = _budget(test_db)
+    assert (b["bmr_source"], b["target"]) == ("garmin", round(2600 * 0.85))
+
+
+def test_setup_calories_still_wins_in_day(test_db):
+    """/setup_calories (обмен + активные вручную) для /day важнее анкеты."""
+    _person(test_db, bmr=1700.0, avg_active_calories=300.0)
+    assert _day(test_db)["targets"]["avg_tdee"] == 2000
+
+
+def test_quiz_norm_is_not_labelled_average(test_db):
+    _person(test_db)
+    budget = _budget(test_db)
+    with (
+        patch("core.health.caloric_budget.get_daily_budget", return_value=budget),
+        patch("core.health.caloric_budget.get_user_tz", return_value=timezone.utc),
+    ):
+        assert "среднее" not in format_budget_line(UID)

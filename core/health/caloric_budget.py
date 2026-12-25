@@ -13,7 +13,7 @@ from core.infra.tz import get_user_tz  # noqa: E402
 
 
 WARN_THRESHOLD = 0.80  # warn when consumed ≥ 80% of target
-DEFAULT_TOTAL = 2150  # fallback if no Garmin data (≈ avg from analysis)
+DEFAULT_TOTAL = 2150  # последний fallback: нет ни носимых, ни ответов анкеты
 DEFAULT_GOAL_PCT = -15  # default calorie goal: 15% deficit
 
 # День считается «неполным» (частичный синк Garmin), если накопленный BMR дня
@@ -132,6 +132,7 @@ def get_daily_budget(
         get_average_activity_stats,
         get_user_settings,
         get_activities_by_period,
+        get_user_by_telegram_id,
     )
 
     user_tz = get_user_tz(user_id)
@@ -143,10 +144,10 @@ def get_daily_budget(
 
         # ── Resolve BMR + activity by source priority ──────────────────────────
         # 'manual'    → user's Mifflin-St Jeor params (bmr_override + activity_avg_override)
-        # 'auto'      → Garmin (14-day avg) > Apple Health (14-day avg) > default
+        # 'auto'      → Garmin (14-day avg) > Apple Health (14-day avg) > анкета > default
         bmr_avg = None
         total_avg = None
-        source_label = None  # 'garmin' | 'apple_health' | 'manual' | 'default'
+        source_label = None  # 'garmin' | 'apple_health' | 'manual' | 'quiz' | 'default'
 
         if bmr_source_setting == "manual" and s and s.bmr_override:
             bmr_avg = s.bmr_override
@@ -192,10 +193,19 @@ def get_daily_budget(
             source_label = "adaptive"
             tdee_days = adaptive["days_used"]
 
-        # ── Default fallback (no wearable, no manual setup) ─────────────────────
+        # ── Нет носимых, manual и adaptive: ответы анкеты, иначе среднее ────────
         if not total_avg:
-            total_burned = DEFAULT_TOTAL
-            source_label = source_label or "default"
+            from core.health.quiz_tdee import estimate_quiz_tdee
+
+            quiz = estimate_quiz_tdee(db, get_user_by_telegram_id(db, user_id), s, on_date=today)
+            if quiz:
+                total_burned = quiz["tdee"]  # без округления: норма сходится с анкетой до ккал
+                bmr_avg = round(quiz["bmr"])
+                total_avg = device_total_avg = round(quiz["tdee"])
+                source_label = "quiz"
+            else:
+                total_burned = DEFAULT_TOTAL
+                source_label = source_label or "default"
             has_garmin = False
         else:
             total_burned = total_avg
@@ -263,7 +273,7 @@ def get_daily_budget(
             "bmr_avg": bmr_avg,
             "activity_avg": activity_avg,
             "tdee_avg": total_avg,
-            "bmr_source": source_label,  # 'adaptive' | 'garmin' | 'apple_health' | 'manual' | 'default'
+            "bmr_source": source_label,  # 'adaptive' | 'garmin' | 'apple_health' | 'manual' | 'quiz' | 'default'
             # Сколько полных дней лога питания легло в адаптивную оценку
             # (для подписи «по вашим данным за N дней»); None для других источников.
             "tdee_days": tdee_days,
@@ -339,7 +349,7 @@ def format_budget_line(user_id: int, for_date: Optional[date_type] = None, show_
         sq_fill = "🟩"
         tail = f"осталось {remaining} ккал"
 
-    hint = "" if b["has_garmin"] else " (≈ среднее)"
+    hint = "" if b["has_garmin"] or b.get("bmr_source") == "quiz" else " (≈ среднее)"
     today = datetime.now(get_user_tz(user_id)).date()
     yesterday = today - timedelta(days=1)
     if for_date is None or for_date == today:
