@@ -95,6 +95,7 @@ class NutritionService:
                 # Прошедший день с частичным Garmin-синком: цель оценочная,
                 # вердикт «перебор» показывать нельзя.
                 "data_incomplete": data_incomplete,
+                "from_day_fact": budget.get("from_day_fact", False),
             }
 
         finally:

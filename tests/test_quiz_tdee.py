@@ -48,13 +48,13 @@ def _person(db, goal_pct=-15, sex="female", weight=70.0, level="light", mult=1.3
     return user
 
 
-def _budget(db):
+def _budget(db, back=0):
     with (
         patch("database.SessionLocal", return_value=db),
         patch("core.health.caloric_budget.get_user_tz", return_value=timezone.utc),
         patch.object(db, "close"),
     ):
-        return get_daily_budget(UID)
+        return get_daily_budget(UID, datetime.now(timezone.utc).date() - timedelta(days=back))
 
 
 def _day(db, back=0):
@@ -178,3 +178,58 @@ def test_quiz_norm_is_not_labelled_average(test_db):
         patch("core.health.caloric_budget.get_user_tz", return_value=timezone.utc),
     ):
         assert "среднее" not in format_budget_line(UID)
+
+
+@pytest.mark.parametrize("quiz_filled", [True, False])
+def test_past_day_without_wearable_is_not_incomplete(test_db, quiz_filled):
+    """Часов нет — «данные с часов неполные» писать нельзя, и «факта дня» тоже нет."""
+    user = _person(test_db)
+    if not quiz_filled:
+        user.height_cm = None
+        user.onboarding_data = {}
+        test_db.commit()
+    b = _budget(test_db, back=1)
+    assert b["data_incomplete"] is False
+    assert b["from_day_fact"] is False
+    assert _day(test_db, back=1)["from_day_fact"] is False
+
+
+def _garmin_days(db, first, last):
+    today = datetime.now(timezone.utc).date()
+    for i in range(first, last + 1):
+        db.add(
+            ActivityLog(
+                user_id=UID,
+                date=today - timedelta(days=i),
+                total_calories=2600,
+                bmr_calories=1500,
+                active_calories=1100,
+                source="garmin",
+            )
+        )
+    db.commit()
+
+
+def test_past_day_with_wearable_gap_stays_incomplete(test_db):
+    """Часы есть, но вчера не синхронизировались — предупреждение остаётся."""
+    _person(test_db)
+    _garmin_days(test_db, 2, 8)
+    b = _budget(test_db, back=1)
+    assert (b["data_incomplete"], b["from_day_fact"]) == (True, False)
+    b = _budget(test_db, back=2)
+    assert (b["data_incomplete"], b["from_day_fact"]) == (False, True)
+
+
+def test_incomplete_label_does_not_name_garmin(test_db):
+    """Часы бывают не только Garmin: Apple Health даёт те же данные."""
+    _person(test_db)
+    _garmin_days(test_db, 2, 8)
+    yesterday = datetime.now(timezone.utc).date() - timedelta(days=1)
+    budget = _budget(test_db, back=1)
+    with (
+        patch("core.health.caloric_budget.get_daily_budget", return_value=budget),
+        patch("core.health.caloric_budget.get_user_tz", return_value=timezone.utc),
+    ):
+        line = format_budget_line(UID, yesterday)
+    assert "Garmin" not in line
+    assert "данные с часов" in line.lower()
