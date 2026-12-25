@@ -230,8 +230,7 @@ async def cmd_day(message: Message, user_id: int):
             goal_label = "удержание веса"
         # Завершённый день: цель посчитана от факта дня (см. get_day_stats),
         # подписываем это явно, чтобы цифра не расходилась с (BMR+ср.актив)×0.85.
-        is_past_day = today_date < real_today
-        goal_suffix = " от факта дня" if (is_past_day and not stats.get("data_incomplete")) else ""
+        goal_suffix = " от факта дня" if stats.get("from_day_fact") else ""
         # Источник цели (адаптивный TDEE и т.п.) в строку НЕ выносим — детали
         # живут в справке миниаппа (решение 16.08.2026, длинная подпись ломала
         # раскладку на узких экранах).
@@ -322,8 +321,7 @@ async def cmd_day(message: Message, user_id: int):
         # Data quality warning — битый Garmin-день, вердикт не выносим
         if data_incomplete:
             response_parts.append(
-                "\n⚠️ <i>Garmin-данные за этот день неполные (частичный синк) — "
-                "расход неизвестен, итог по калориям оценочный.</i>"
+                "\n⚠️ <i>Данные с часов за этот день неполные — расход неизвестен, итог по калориям оценочный.</i>"
             )
 
         # Feasibility Warning
