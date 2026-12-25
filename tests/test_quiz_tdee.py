@@ -57,15 +57,17 @@ def _budget(db):
         return get_daily_budget(UID)
 
 
-def _day(db):
+def _day(db, back=0):
     from services.nutrition_service import NutritionService
 
     with (
         patch("services.nutrition_service.SessionLocal", return_value=db),
+        patch("database.SessionLocal", return_value=db),
+        patch("core.health.caloric_budget.get_user_tz", return_value=timezone.utc),
         patch("core.infra.tz.get_user_tz", return_value=timezone.utc),
         patch.object(db, "close"),
     ):
-        return NutritionService(user_id=UID).get_day_stats(datetime.now(timezone.utc).date())
+        return NutritionService(user_id=UID).get_day_stats(datetime.now(timezone.utc).date() - timedelta(days=back))
 
 
 @pytest.mark.parametrize("goal_pct", [-15, 0, 10])
@@ -125,10 +127,47 @@ def test_wearable_wins_over_quiz(test_db):
     assert (b["bmr_source"], b["target"]) == ("garmin", round(2600 * 0.85))
 
 
-def test_setup_calories_still_wins_in_day(test_db):
-    """/setup_calories (обмен + активные вручную) для /day важнее анкеты."""
-    _person(test_db, bmr=1700.0, avg_active_calories=300.0)
-    assert _day(test_db)["targets"]["avg_tdee"] == 2000
+def test_setup_calories_wins_over_quiz_everywhere(test_db):
+    """/setup_calories (обмен + активные вручную) важнее анкеты и в /day, и в дневнике."""
+    _person(test_db, goal_pct=0, bmr=1700.0, avg_active_calories=300.0)
+    b = _budget(test_db)
+    assert (b["bmr_source"], b["target"]) == ("manual", 2000)
+    assert _day(test_db)["targets"]["calories"] == 2000
+
+
+@pytest.mark.parametrize("goal_pct", [-15, 0, 10])
+@pytest.mark.parametrize("back", [0, 1])
+def test_day_respects_goal_with_wearable(test_db, goal_pct, back):
+    """С часами /day всегда вычитал 15%, какую бы цель человек ни выбрал."""
+    _person(test_db, goal_pct=goal_pct, bmr=1400.0)
+    today = datetime.now(timezone.utc).date()
+    for i in range(1, 8):
+        test_db.add(
+            ActivityLog(
+                user_id=UID,
+                date=today - timedelta(days=i),
+                total_calories=2600,
+                bmr_calories=1500,
+                active_calories=1100,
+                source="garmin",
+            )
+        )
+    test_db.commit()
+    targets = _day(test_db, back)["targets"]
+    assert targets["calories"] == round(2600 * (1 + goal_pct / 100))
+    assert targets["goal_pct"] == goal_pct
+
+
+@pytest.mark.parametrize("goal_pct", [-15, 0, 10])
+def test_day_equals_diary_without_quiz(test_db, goal_pct):
+    """Анкета неполная: в /day та же цифра, что в дневнике, а не 1402 на всех."""
+    user = _person(test_db, goal_pct=goal_pct)
+    user.height_cm = None
+    user.onboarding_data = {"goal_pct": goal_pct}
+    test_db.commit()
+    b = _budget(test_db)
+    assert b["bmr_source"] == "default"
+    assert _day(test_db)["targets"]["calories"] == b["target"]
 
 
 def test_quiz_norm_is_not_labelled_average(test_db):

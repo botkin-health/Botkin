@@ -13,7 +13,6 @@ from database import (
     SessionLocal,
     get_nutrition_logs_by_date,
     get_nutrition_totals_by_date,
-    get_average_activity_stats,
     get_user_by_telegram_id,
 )
 from core.health.nutrition_targets import calculate_targets
@@ -46,6 +45,11 @@ class NutritionService:
         Returns:
             Dict with totals, targets, remaining, meals_count
         """
+        from core.health.caloric_budget import get_daily_budget
+
+        # До открытия своей сессии: у бюджета своя, вложенные коннекты не нужны.
+        budget = get_daily_budget(self.user_id, for_date=day)
+
         db = SessionLocal()
         try:
             # Get nutrition totals for the day
@@ -55,84 +59,14 @@ class NutritionService:
             meals = get_nutrition_logs_by_date(db, self.user_id, day)
             meals_count = len(meals)
 
-            # Get average activity stats for targets calculation
             user = get_user_by_telegram_id(db, self.user_id)
-            data_incomplete = False
-
-            # Адаптивный TDEE из питания+веса — приоритетнее девайсов (см.
-            # core/health/adaptive_tdee.py). None если данных мало — тогда
-            # calculate_targets идёт по старой цепочке user/stats/fallback.
-            from core.health.adaptive_tdee import get_adaptive_tdee
-
-            adaptive = get_adaptive_tdee(self.user_id, as_of=day, db=db)
-            adaptive_val = adaptive["tdee"] if adaptive else None
-            # Гаснет, когда цель в итоге посчитана не от adaptive (факт
-            # завершённого дня) — иначе подпись «по вашим данным» лгала бы.
-            adaptive_applied = adaptive_val is not None
-            quiz_kwargs = {}  # цель по анкете — только без носимых и ручной настройки
-            try:
-                avg_stats = get_average_activity_stats(db, self.user_id, days=14)
-                if not adaptive and not avg_stats and not (user and user.avg_active_calories):
-                    from core.health.caloric_budget import DEFAULT_GOAL_PCT
-                    from core.health.quiz_tdee import estimate_quiz_tdee
-                    from database.crud import get_user_settings
-
-                    settings = get_user_settings(db, self.user_id)
-                    quiz = estimate_quiz_tdee(db, user, settings, on_date=day)
-                    if quiz:
-                        pct = settings.calorie_goal_pct if settings else None
-                        quiz_kwargs = {
-                            "quiz_tdee": quiz["tdee"],
-                            "goal_pct": DEFAULT_GOAL_PCT if pct is None else pct,
-                        }
-                from core.health.caloric_budget import get_day_actual_tdee, get_day_energy_fact
-                from core.infra.tz import get_user_tz
-                from datetime import datetime
-
-                real_today = datetime.now(get_user_tz(self.user_id)).date()
-                if day < real_today:
-                    # Завершённый день: факт дня — истина (даже если ниже среднего),
-                    # но только при полном синке. Битый день → оценка по среднему + флаг,
-                    # UI не должен выносить вердикт «перебор» (фикс 02.07.2026).
-                    avg_bmr = avg_stats.get("bmr_calories") if avg_stats else None
-                    fact = get_day_energy_fact(self.user_id, day, avg_bmr=avg_bmr, db=db)
-                    if fact["tdee"] and not fact["incomplete"]:
-                        targets_dict = calculate_targets(
-                            stats=avg_stats,
-                            user=user,
-                            today_tdee=fact["tdee"],
-                            today_tdee_final=True,
-                            adaptive_tdee=adaptive_val,
-                            **quiz_kwargs,
-                        )
-                        adaptive_applied = False  # факт дня перекрыл adaptive
-                    else:
-                        data_incomplete = True
-                        targets_dict = calculate_targets(
-                            stats=avg_stats, user=user, adaptive_tdee=adaptive_val, **quiz_kwargs
-                        )
-                else:
-                    # Сегодня: прогноз. Today-boost = max(14-дн среднее, факт на сейчас) —
-                    # день не закончен, честнее не посчитать (см. calculate_targets).
-                    today_tdee = get_day_actual_tdee(self.user_id, day, db=db)
-                    logger.info(f"[day_stats] user_id={self.user_id} avg_stats={avg_stats} today_tdee={today_tdee}")
-                    targets_dict = calculate_targets(
-                        stats=avg_stats,
-                        user=user,
-                        today_tdee=today_tdee,
-                        adaptive_tdee=adaptive_val,
-                        **quiz_kwargs,
-                    )
-            except Exception as e:
-                logger.error(f"Error calculating targets: {e}", exc_info=True)
-                targets_dict = calculate_targets(stats=None, user=user, adaptive_tdee=adaptive_val, **quiz_kwargs)
-
-            # Цель со знаком для подписи в /day; None — прежний дефицит по умолчанию.
-            targets_dict["goal_pct"] = quiz_kwargs.get("goal_pct")
-
+            # Норма — та же, что в дневнике: один источник, чтобы цифры не расходились.
+            targets_dict = calculate_targets(user=user, budget=budget)
+            data_incomplete = budget.get("data_incomplete", False)
+            targets_dict["goal_pct"] = budget.get("calorie_goal_pct")
             # Источник TDEE для подписи в UI («по вашим данным за N дней»)
-            targets_dict["tdee_source"] = "adaptive" if adaptive_applied else None
-            targets_dict["tdee_days"] = adaptive["days_used"] if (adaptive and adaptive_applied) else None
+            targets_dict["tdee_source"] = "adaptive" if budget.get("bmr_source") == "adaptive" else None
+            targets_dict["tdee_days"] = budget.get("tdee_days")
 
             # Calculate remaining
             remaining = {
