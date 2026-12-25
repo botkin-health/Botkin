@@ -29,6 +29,7 @@ from typing import Optional
 import httpx
 
 from bot_token import resolve_bot_token
+from core.health.quiz_tdee import mifflin_bmr
 from database import SessionLocal
 from database.models import User, UserSettings, Weight, log_event
 
@@ -285,7 +286,7 @@ def _compute_goal(data: dict, user) -> dict:
     is_male = (data.get("sex") or user.sex or "male").lower() in ("male", "m")
     mult = data.get("activity_multiplier", 1.375)
     goal_pct = data.get("goal_pct", 0)
-    bmr = 10 * w + 6.25 * h - 5 * age + (5 if is_male else -161)
+    bmr = mifflin_bmr("male" if is_male else "female", w, h, age)
     tdee = bmr * mult
     goal_kcal = round(tdee * (1 + goal_pct / 100))
     return {"bmr": round(bmr), "tdee": round(tdee), "goal_kcal": goal_kcal}

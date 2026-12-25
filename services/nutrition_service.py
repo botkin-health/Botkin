@@ -69,8 +69,22 @@ class NutritionService:
             # Гаснет, когда цель в итоге посчитана не от adaptive (факт
             # завершённого дня) — иначе подпись «по вашим данным» лгала бы.
             adaptive_applied = adaptive_val is not None
+            quiz_kwargs = {}  # цель по анкете — только без носимых и ручной настройки
             try:
                 avg_stats = get_average_activity_stats(db, self.user_id, days=14)
+                if not adaptive and not avg_stats and not (user and user.avg_active_calories):
+                    from core.health.caloric_budget import DEFAULT_GOAL_PCT
+                    from core.health.quiz_tdee import estimate_quiz_tdee
+                    from database.crud import get_user_settings
+
+                    settings = get_user_settings(db, self.user_id)
+                    quiz = estimate_quiz_tdee(db, user, settings, on_date=day)
+                    if quiz:
+                        pct = settings.calorie_goal_pct if settings else None
+                        quiz_kwargs = {
+                            "quiz_tdee": quiz["tdee"],
+                            "goal_pct": DEFAULT_GOAL_PCT if pct is None else pct,
+                        }
                 from core.health.caloric_budget import get_day_actual_tdee, get_day_energy_fact
                 from core.infra.tz import get_user_tz
                 from datetime import datetime
@@ -89,22 +103,32 @@ class NutritionService:
                             today_tdee=fact["tdee"],
                             today_tdee_final=True,
                             adaptive_tdee=adaptive_val,
+                            **quiz_kwargs,
                         )
                         adaptive_applied = False  # факт дня перекрыл adaptive
                     else:
                         data_incomplete = True
-                        targets_dict = calculate_targets(stats=avg_stats, user=user, adaptive_tdee=adaptive_val)
+                        targets_dict = calculate_targets(
+                            stats=avg_stats, user=user, adaptive_tdee=adaptive_val, **quiz_kwargs
+                        )
                 else:
                     # Сегодня: прогноз. Today-boost = max(14-дн среднее, факт на сейчас) —
                     # день не закончен, честнее не посчитать (см. calculate_targets).
                     today_tdee = get_day_actual_tdee(self.user_id, day, db=db)
                     logger.info(f"[day_stats] user_id={self.user_id} avg_stats={avg_stats} today_tdee={today_tdee}")
                     targets_dict = calculate_targets(
-                        stats=avg_stats, user=user, today_tdee=today_tdee, adaptive_tdee=adaptive_val
+                        stats=avg_stats,
+                        user=user,
+                        today_tdee=today_tdee,
+                        adaptive_tdee=adaptive_val,
+                        **quiz_kwargs,
                     )
             except Exception as e:
                 logger.error(f"Error calculating targets: {e}", exc_info=True)
-                targets_dict = calculate_targets(stats=None, user=user, adaptive_tdee=adaptive_val)
+                targets_dict = calculate_targets(stats=None, user=user, adaptive_tdee=adaptive_val, **quiz_kwargs)
+
+            # Цель со знаком для подписи в /day; None — прежний дефицит по умолчанию.
+            targets_dict["goal_pct"] = quiz_kwargs.get("goal_pct")
 
             # Источник TDEE для подписи в UI («по вашим данным за N дней»)
             targets_dict["tdee_source"] = "adaptive" if adaptive_applied else None
