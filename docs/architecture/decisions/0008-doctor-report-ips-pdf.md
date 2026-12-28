@@ -46,7 +46,7 @@ server-side). Машинный FHIR/CDA/СЭМД-экспорт — **вне sco
 
 ## Ссылки
 
-- Research: [docs/researches/2026-07-08-doctor-report-format.md](../../researches/2026-07-08-doctor-report-format.md)
+- Research: [docs/research/2026-07-08-doctor-report-format.md](../../research/2026-07-08-doctor-report-format.md)
   (IPS/ISO 27269, СЭМД/ЕГИСЗ, Apple Health, best practices — со ссылками на источники)
 - Issue #290 (реализация: ядро + кнопка); follow-up — агент-тул + команда `/doctor_report`
 - Код: `services/doctor_report.py`, `telegram-bot/webhook/doctor_report_api.py`

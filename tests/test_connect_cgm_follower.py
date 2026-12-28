@@ -66,8 +66,8 @@ def test_short_login_error_truncates_long_text():
 
 
 def test_format_patients_lists_names():
-    text = h.format_patients([{"patient_id": "p1", "name": "Андрей"}])
-    assert "Андрей" in text
+    text = h.format_patients([{"patient_id": "p1", "name": "Тест"}])
+    assert "Тест" in text
 
 
 # ── шаг email ─────────────────────────────────────────────────────────────────
@@ -108,7 +108,7 @@ async def test_password_message_deleted_before_network(monkeypatch):
 
     def validate(region, email, password):
         order.append("network")
-        return [{"patient_id": "p1", "name": "Андрей"}]
+        return [{"patient_id": "p1", "name": "Тест"}]
 
     monkeypatch.setattr(h, "_validate_follower", validate)
     monkeypatch.setattr(h, "_save_follower", lambda *a: (True, ""))
@@ -158,7 +158,7 @@ async def test_valid_credentials_saved_with_region_and_email(monkeypatch):
     st = _state({"region": "ru", "email": "a@x.ru"})
     calls = []
 
-    monkeypatch.setattr(h, "_validate_follower", lambda *a: [{"patient_id": "p1", "name": "Андрей"}])
+    monkeypatch.setattr(h, "_validate_follower", lambda *a: [{"patient_id": "p1", "name": "Тест"}])
     monkeypatch.setattr(h, "_save_follower", lambda *a: (calls.append(a), (True, ""))[1])
 
     await h.step_password(msg, st)
@@ -450,3 +450,121 @@ async def test_bind_unknown_owner_falls_back_to_warning(monkeypatch):
     await h.on_bind(cb, h.CgmBindCallback(patient_id="p1"))
 
     assert "другому профилю" in cb.message.answer.await_args.args[0].lower()
+
+
+# ── Путь «пригласить наш аккаунт»: чужой сенсор не должен попасть в профиль ───
+
+OTHER_UID = 100777
+
+
+@pytest.fixture(autouse=True)
+def _free_slot():
+    h._release_slot()
+    yield
+    h._release_slot()
+
+
+def _invite_cb(uid):
+    cb = MagicMock()
+    cb.from_user.id = uid
+    cb.message, _ = _message()
+    cb.answer = AsyncMock()
+    return cb
+
+
+@pytest.fixture
+def fast_poll(monkeypatch):
+    """Опрос без реальных пауз; patients — то, что follower видит на каждом шаге."""
+    saved = []
+    monkeypatch.setattr(h, "POLL_INTERVAL", 0)
+    monkeypatch.setattr(h, "_mapped_patient_ids", lambda: set())
+    monkeypatch.setattr(h, "_save_mapping", lambda pid, uid: saved.append((pid, uid)) or True)
+
+    def setup(*steps):
+        it = iter(steps)
+        monkeypatch.setattr(h, "_fetch_patient_ids", lambda: next(it))
+        return saved
+
+    return setup
+
+
+@pytest.mark.asyncio
+async def test_single_new_patient_is_bound(fast_poll):
+    saved = fast_poll(["old"], ["old"], ["old", "new"])
+    msg, _ = _message()
+    await h._connect_flow(msg, UID)
+    assert saved == [("new", UID)]
+
+
+@pytest.mark.asyncio
+async def test_two_new_patients_bind_nobody(fast_poll):
+    """Кто из двоих наш — неизвестно: лучше попросить повторить, чем взять чужую глюкозу."""
+    saved = fast_poll(["old"], ["old", "n1", "n2"])
+    msg, _ = _message()
+    await h._connect_flow(msg, UID)
+    assert saved == []
+    text = msg.answer.await_args.args[0]
+    assert "/connect_cgm" in text and "никого" in text
+
+
+@pytest.mark.asyncio
+async def test_second_user_gets_honest_busy_answer(monkeypatch):
+    import asyncio
+
+    started, release = [], asyncio.Event()
+
+    async def slow_flow(message, telegram_id):
+        started.append(telegram_id)
+        await release.wait()
+
+    monkeypatch.setattr(h, "_connect_flow", slow_flow)
+    first, second = _invite_cb(UID), _invite_cb(OTHER_UID)
+    # Одновременные нажатия: проверка и захват не должны разъехаться на await.
+    await asyncio.gather(
+        h.on_path(first, h.CgmPathCallback(kind="invite"), _state()),
+        h.on_path(second, h.CgmPathCallback(kind="invite"), _state()),
+    )
+    await asyncio.sleep(0)
+    assert started == [UID]
+    second.message.answer.assert_not_awaited()  # инструкцию «пригласи» второму не даём
+    text = second.answer.await_args.args[0]
+    assert "другой человек" in text and "10 мин" in text
+
+    release.set()
+    for task in list(h._background_tasks):
+        await task
+    third = _invite_cb(OTHER_UID)
+    await h.on_path(third, h.CgmPathCallback(kind="invite"), _state())
+    for task in list(h._background_tasks):
+        await task
+    assert started == [UID, OTHER_UID]  # слот освободился
+
+
+@pytest.mark.asyncio
+async def test_same_user_pressing_twice_is_told_we_are_waiting(monkeypatch):
+    monkeypatch.setattr(h, "_slot", (UID, h._now() + 300))
+    cb = _invite_cb(UID)
+    await h.on_path(cb, h.CgmPathCallback(kind="invite"), _state())
+    assert "другой человек" not in cb.answer.await_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_slot_released_when_instructions_fail():
+    cb = _invite_cb(UID)
+    cb.message.answer = AsyncMock(side_effect=RuntimeError("telegram down"))
+    with pytest.raises(RuntimeError):
+        await h.on_path(cb, h.CgmPathCallback(kind="invite"), _state())
+    assert h._slot is None
+
+
+@pytest.mark.asyncio
+async def test_slot_released_when_flow_crashes(monkeypatch):
+    async def boom(message, telegram_id):
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(h, "_connect_flow", boom)
+    await h.on_path(_invite_cb(UID), h.CgmPathCallback(kind="invite"), _state())
+    for task in list(h._background_tasks):
+        with pytest.raises(RuntimeError):
+            await task
+    assert h._slot is None

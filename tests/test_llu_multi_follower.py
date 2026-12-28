@@ -230,18 +230,18 @@ class _FakeAuthClient:
 
 
 def _isolate_extra_state(monkeypatch, tmp_path):
-    """Чистое состояние extra-слоя + token-cache в tmp (не трогаем реальный data/cache)."""
+    """Чистое состояние extra-слоя + кэш в tmp (не трогаем реальный data/cache)."""
     monkeypatch.setattr(llu, "_extra_clients", {})
     monkeypatch.setattr(llu, "_extra_blocked_until", {})
     monkeypatch.setattr(llu, "_extra_fail_count", {})
-    monkeypatch.setattr(llu, "_extra_token_cache", lambda region: tmp_path / f"llu_token_{region.lower()}.json")
+    monkeypatch.setattr(llu, "CACHE_DIR", tmp_path)
 
 
 def test_get_extra_client_restores_token_without_login(monkeypatch, tmp_path):
     import json
 
     _isolate_extra_state(monkeypatch, tmp_path)
-    (tmp_path / "llu_token_ru.json").write_text(json.dumps({"token": "T", "account_id_hash": "H"}))
+    llu._extra_token_cache(_RU).write_text(json.dumps({"token": "T", "account_id_hash": "H"}))
     fake = _FakeAuthClient()
     monkeypatch.setattr(llu, "_new_client", lambda follower=None: fake)
 
@@ -259,11 +259,11 @@ def test_get_extra_client_logs_in_and_persists(monkeypatch, tmp_path):
 
     c = llu._get_extra_client(_RU)
     assert c.token == "FRESH" and fake.auth_calls == 1
-    saved = json.loads((tmp_path / "llu_token_ru.json").read_text())
+    saved = json.loads(llu._extra_token_cache(_RU).read_text())
     assert saved == {"token": "FRESH", "account_id_hash": "FRESH_HASH"}
 
 
-def test_get_extra_client_failed_login_sets_region_backoff(monkeypatch, tmp_path):
+def test_get_extra_client_ban_sets_region_backoff(monkeypatch, tmp_path):
     import pytest
 
     _isolate_extra_state(monkeypatch, tmp_path)
@@ -294,6 +294,152 @@ def test_get_extra_client_backoff_is_per_region(monkeypatch, tmp_path):
     us = {"region": "US", "email": "u@x", "password": "p"}
     c = llu._get_extra_client(us)
     assert c.token == "FRESH"  # US залогинился, RU-cooldown не помешал
+
+
+# ── Два аккаунта одного региона: клиент, токен и backoff — у каждого свои ─────
+
+_RU2 = {"region": "RU", "email": "b@x", "password": "p2"}
+
+
+def _clients_by_email(monkeypatch, fail=None):
+    """_new_client → отдельный клиент на аккаунт; `fail` — {email: исключение логина}."""
+    made = []
+
+    class _Client(_FakeAuthClient):
+        def __init__(self, email):
+            super().__init__()
+            self.email = email
+            made.append(self)
+
+        def authenticate(self):
+            self.auth_calls += 1
+            if fail and self.email in fail:
+                raise fail[self.email]
+            self.token = f"T-{self.email}"
+            self.account_id_hash = f"H-{self.email}"
+
+    monkeypatch.setattr(llu, "_new_client", lambda follower=None: _Client(follower["email"]))
+    return lambda: sum(c.auth_calls for c in made)
+
+
+def _restart_process(monkeypatch):
+    """Каждый запуск импортёра — новый процесс: в памяти пусто, на диске всё осталось."""
+    for name in ("_extra_clients", "_extra_blocked_until", "_extra_fail_count"):
+        monkeypatch.setattr(llu, name, {})
+
+
+def test_two_accounts_same_region_get_own_clients(monkeypatch, tmp_path):
+    _isolate_extra_state(monkeypatch, tmp_path)
+    logins = _clients_by_email(monkeypatch)
+
+    assert llu._get_extra_client(_RU).email == "a@x"
+    assert llu._get_extra_client(_RU2).email == "b@x"
+    assert logins() == 2
+
+    _restart_process(monkeypatch)  # токены с диска — тоже каждый свой, без логина
+    assert llu._get_extra_client(_RU).token == "T-a@x"
+    assert llu._get_extra_client(_RU2).token == "T-b@x"
+    assert logins() == 2
+
+
+def test_cache_file_names_have_no_email(monkeypatch, tmp_path):
+    _isolate_extra_state(monkeypatch, tmp_path)
+    _clients_by_email(monkeypatch)
+    llu._get_extra_client({"region": "RU", "email": "someone@example.test", "password": "p"})
+    names = [p.name for p in tmp_path.iterdir()]
+    assert names and not any("someone" in n or "example" in n or "@" in n for n in names)
+
+
+def test_same_account_other_case_reuses_token(monkeypatch, tmp_path):
+    _isolate_extra_state(monkeypatch, tmp_path)
+    logins = _clients_by_email(monkeypatch)
+    llu._get_extra_client(_RU)
+    llu._get_extra_client({**_RU, "email": " A@X "})
+    assert logins() == 1
+
+
+def test_legacy_region_token_not_used_and_costs_one_login(monkeypatch, tmp_path):
+    """Чей токен в старом llu_token_ru.json — неизвестно: берём свежий логин, но один."""
+    import json
+
+    _isolate_extra_state(monkeypatch, tmp_path)
+    (tmp_path / "llu_token_ru.json").write_text(json.dumps({"token": "WHOSE", "account_id_hash": "?"}))
+    logins = _clients_by_email(monkeypatch)
+    for _ in range(3):
+        _restart_process(monkeypatch)
+        assert llu._get_extra_client(_RU).token == "T-a@x"
+        assert llu._get_extra_client(_RU2).token == "T-b@x"
+    assert logins() == 2
+
+
+def test_wrong_password_does_not_block_neighbour(monkeypatch, tmp_path):
+    import pytest
+
+    _isolate_extra_state(monkeypatch, tmp_path)
+    _clients_by_email(monkeypatch, fail={"a@x": RuntimeError("Invalid login credentials")})
+    with pytest.raises(RuntimeError):
+        llu._get_extra_client(_RU)
+    assert llu._get_extra_client(_RU2).token == "T-b@x"
+    with pytest.raises(llu.LoginOnCooldownError):
+        llu._get_extra_client(_RU)
+
+
+def test_ban_476_holds_whole_region(monkeypatch, tmp_path):
+    """476 — бан Cloudflare по IP: логин соседним аккаунтом его только продлит."""
+    import pytest
+
+    _isolate_extra_state(monkeypatch, tmp_path)
+    logins = _clients_by_email(monkeypatch, fail={"a@x": RuntimeError("476 Client Error")})
+    with pytest.raises(RuntimeError):
+        llu._get_extra_client(_RU)
+    with pytest.raises(llu.LoginOnCooldownError):
+        llu._get_extra_client(_RU2)
+    assert logins() == 1
+
+
+def test_backoff_survives_process_restart(monkeypatch, tmp_path):
+    """Импорт идёт отдельным процессом по расписанию. Без паузы на диске неудачный
+    логин повторялся бы на каждом запуске — прямой путь к бану."""
+    import pytest
+
+    _isolate_extra_state(monkeypatch, tmp_path)
+    logins = _clients_by_email(monkeypatch, fail={"a@x": RuntimeError("Invalid login credentials")})
+    with pytest.raises(RuntimeError):
+        llu._get_extra_client(_RU)
+    for _ in range(5):
+        _restart_process(monkeypatch)
+        with pytest.raises(llu.LoginOnCooldownError):
+            llu._get_extra_client(_RU)
+    assert logins() == 1
+
+
+def test_backoff_grows_across_restarts_and_clears_on_success(monkeypatch, tmp_path):
+    import json
+
+    import pytest
+
+    _isolate_extra_state(monkeypatch, tmp_path)
+    fail = {"a@x": RuntimeError("Invalid login credentials")}
+    _clients_by_email(monkeypatch, fail=fail)
+    path = llu._extra_backoff_cache(llu._account_key(_RU))
+    for expected in (1, 2):
+        with pytest.raises(RuntimeError):
+            llu._get_extra_client(_RU)
+        state = json.loads(path.read_text())
+        assert state["fail_count"] == expected
+        path.write_text(json.dumps({**state, "blocked_until_epoch": 0}))  # пауза истекла
+        _restart_process(monkeypatch)
+
+    fail.clear()
+    assert llu._get_extra_client(_RU).token == "T-a@x"
+    assert not path.exists()
+
+
+def test_broken_backoff_file_does_not_break_import(monkeypatch, tmp_path):
+    _isolate_extra_state(monkeypatch, tmp_path)
+    _clients_by_email(monkeypatch)
+    llu._extra_backoff_cache(llu._account_key(_RU)).write_text("{не json")
+    assert llu._get_extra_client(_RU).token == "T-a@x"
 
 
 # ── _followers_from_db: узкие исключения (ревью #382) ─────────────────────────

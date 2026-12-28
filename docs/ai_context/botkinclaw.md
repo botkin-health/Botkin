@@ -17,7 +17,7 @@ AI-врач живёт **внутри** основного aiogram-бота (`@B
 
 Ключевые agent tools: `get_weight_history`, `get_body_measurements`, `get_day_summary`, `get_indoor_air`, `get_outdoor_weather`, `get_user_settings`, `recent_workouts`, `recent_biomarkers`, `phenoage`, `kb_value`, `list_kb_keys`.
 
-Решение принято 21.05.2026 вместо NanoClaw (отдельной контейнерной инфры). Подробнее — [ADR-0002](docs/architecture/decisions/0002-rejecting-nanoclaw-for-simpler-agent.md).
+Решение принято 21.05.2026 вместо NanoClaw (отдельной контейнерной инфры). Подробнее — [ADR-0002](../architecture/decisions/0002-rejecting-nanoclaw-for-simpler-agent.md).
 
 ### Медпрофиль пациента: аллергии, хроники, постоянные лекарства
 

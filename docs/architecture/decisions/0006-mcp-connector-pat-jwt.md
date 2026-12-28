@@ -7,14 +7,14 @@
 **Дата:** 2026-06-28
 **Статус:** Accepted
 **Автор:** Александр Лысковский
-**Связи:** [#228](https://github.com/botkin-health/Botkin/issues/228), ресёрч `docs/researches/2026-06-28-mcp-connector.md`, [ADR-0002](0002-rejecting-nanoclaw-for-simpler-agent.md), [ADR-0003](0003-alembic-for-db-migrations.md)
+**Связи:** [#228](https://github.com/botkin-health/Botkin/issues/228), ресёрч `docs/research/2026-06-28-mcp-connector.md`, [ADR-0002](0002-rejecting-nanoclaw-for-simpler-agent.md), [ADR-0003](0003-alembic-for-db-migrations.md)
 
 ## Контекст
 
 В vision (CLAUDE.md) заложен «личный AI-агент на компе пользователя»: его Claude Desktop
 видит и серверные данные Botkin (через MCP), и локальные приватные файлы, которых на сервере
 нет (КПТ-дневники, не загруженные анализы, проприетарные выгрузки — напр. `.pdd` кардиомонитора
-Medtronic Reveal LINQ Андрея, под который коннектор писать нерентабельно). ADR-0002 явно
+форматы отдельных медприборов, под который коннектор писать нерентабельно). ADR-0002 явно
 зарезервировал переиспользование `agent_tools_api.py` (JWT+RLS) для личного Claude через MCP.
 
 Открытые вопросы: где живёт логика чтения локальных файлов; как авторизовать MCP к серверу
@@ -70,6 +70,6 @@ Medtronic Reveal LINQ Андрея, под который коннектор п�
 
 ## Ссылки
 
-- Ресёрч-спайк: `docs/researches/2026-06-28-mcp-connector.md`
+- Ресёрч-спайк: `docs/research/2026-06-28-mcp-connector.md`
 - MCPB manifest: https://github.com/anthropics/mcpb/blob/main/MANIFEST.md
 - Реализация: PR к [#228](https://github.com/botkin-health/Botkin/issues/228)

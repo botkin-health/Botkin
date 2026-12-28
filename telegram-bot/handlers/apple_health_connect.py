@@ -20,6 +20,7 @@ import logging
 from aiogram import Router
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
 
+from config.settings import public_base_url
 from handlers.callbacks import HealthConnectCallback
 
 logger = logging.getLogger(__name__)
@@ -90,7 +91,7 @@ def hae_setup_text(token: str) -> str:
         "📲 <b>Настройка:</b>\n"
         "1. Поставь Health Auto Export (App Store)\n"
         "2. Add Automation → REST API:\n"
-        "   • URL: <code>https://botkin.health/apple_health_v2</code>\n"
+        f"   • URL: <code>{public_base_url()}/apple_health_v2</code>\n"
         f"   • Header: <code>Authorization: Bearer {token}</code>\n"
         "   • Format JSON · v2 · Aggregate ON · Group by Day · Range: Yesterday\n"
         "3. Выбери метрики и сохрани.\n\n"

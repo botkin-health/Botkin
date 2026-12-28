@@ -89,18 +89,18 @@ def hv_app_engine(ssh_tunnel):
 
 
 def test_rls_blocks_other_users_meals(hv_app_engine):
-    """When session.app.user_id = Sasha (895655), can't see Nika's (REDACTED_ID) nutrition_log rows."""
+    """When session.app.user_id = user A, can't see other user's (REDACTED_ID) nutrition_log rows."""
     with hv_app_engine.connect() as conn:
         with conn.begin():
             conn.execute(text("SET LOCAL app.user_id = '895655'"))
             rows = conn.execute(
                 text("SELECT user_id FROM nutrition_log WHERE user_id = REDACTED_ID LIMIT 5")
             ).fetchall()
-    assert len(rows) == 0, "Sasha's session shouldn't see Nika's nutrition rows"
+    assert len(rows) == 0, "User A's session shouldn't see other user's nutrition rows"
 
 
 def test_rls_allows_own_user_meals(hv_app_engine):
-    """When session.app.user_id = Sasha, can see Sasha's nutrition_log rows.
+    """When session.app.user_id = Sasha, can see User A's nutrition_log rows.
 
     Requires user 895655 to have at least one row in nutrition_log.
     This is always true in production but may fail in empty test DBs.
@@ -110,7 +110,7 @@ def test_rls_allows_own_user_meals(hv_app_engine):
             conn.execute(text("SET LOCAL app.user_id = '895655'"))
             rows = conn.execute(text("SELECT user_id FROM nutrition_log WHERE user_id = 895655 LIMIT 5")).fetchall()
     assert len(rows) > 0, (
-        "Sasha's session should see her own rows. If this fails, user 895655 has no nutrition_log rows in this DB."
+        "User A's session should see her own rows. If this fails, user 895655 has no nutrition_log rows in this DB."
     )
 
 
@@ -123,9 +123,9 @@ def test_rls_no_session_var_returns_nothing(hv_app_engine):
 
 
 def test_rls_supplements_blocks_cross_user(hv_app_engine):
-    """RLS on supplements_log: Sasha's session can't see other users' rows."""
+    """RLS on supplements_log: User A's session can't see other users' rows."""
     with hv_app_engine.connect() as conn:
         with conn.begin():
             conn.execute(text("SET LOCAL app.user_id = '895655'"))
             rows = conn.execute(text("SELECT user_id FROM supplements_log WHERE user_id != 895655 LIMIT 5")).fetchall()
-    assert len(rows) == 0, "Sasha's session shouldn't see other users' supplements"
+    assert len(rows) == 0, "User A's session shouldn't see other users' supplements"

@@ -24,6 +24,11 @@ STORED = "2026-08-10_a1ead4ae.pdf"
 USER_ID = 4242
 
 
+def _numbers(values: dict) -> dict:
+    """Значения строки blood_tests без служебных `<ключ>_unit`."""
+    return {k: v for k, v in values.items() if not k.endswith("_unit")}
+
+
 def _fake_response(payload: dict) -> dict:
     return {"content": [{"text": json.dumps(payload, ensure_ascii=False)}]}
 
@@ -569,7 +574,7 @@ def test_row_unit_survives_collapse_and_merge():
 async def _rows(payload):
     out = await _extract(payload)
     res = build_blood_test_rows(out, stored_name=STORED, user_id=1)
-    return {r["test_date"]: r["values"] for r in res.rows}, res
+    return {r["test_date"]: _numbers(r["values"]) for r in res.rows}, res
 
 
 @pytest.mark.asyncio
@@ -708,7 +713,9 @@ def test_foreign_unit_detected_after_merge_of_parts():
         },
     ]
     merged = doc_extractor.merge_extractions(parts)
-    rows = {r["test_date"]: r["values"] for r in build_blood_test_rows(merged, stored_name=STORED, user_id=1).rows}
+    rows = {
+        r["test_date"]: _numbers(r["values"]) for r in build_blood_test_rows(merged, stored_name=STORED, user_id=1).rows
+    }
     assert "2022-05-11" not in rows
     assert rows["2020-06-19"] == {"prolactin": 7.34}
 

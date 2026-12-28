@@ -31,6 +31,8 @@ import requests
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import HTMLResponse, RedirectResponse
 
+from config.settings import get_settings, public_base_url
+
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/whoop", tags=["whoop"])
@@ -39,8 +41,14 @@ WHOOP_AUTH_URL = "https://api.prod.whoop.com/oauth/oauth2/auth"
 WHOOP_TOKEN_URL = "https://api.prod.whoop.com/oauth/oauth2/token"
 WHOOP_SCOPES = "read:recovery read:sleep read:cycles read:profile read:body_measurement offline"
 
-# Хранилище токенов — bind-mount data/cache (тот же том, что tokens.json у Zepp).
-_TOKENS_PATH = Path(__file__).resolve().parents[1] / "data" / "cache" / "whoop_tokens.json"
+# Прежнее место — внутри telegram-bot/, мимо постоянного тома: файл терялся при
+# пересоздании контейнера. Только читаем, если он ещё есть.
+_LEGACY_TOKENS_PATH = Path(__file__).resolve().parents[1] / "data" / "cache" / "whoop_tokens.json"
+
+
+def _tokens_path() -> Path:
+    """data/cache на постоянном томе (там же, где tokens.json у Zepp)."""
+    return get_settings().data_dir / "cache" / "whoop_tokens.json"
 
 
 def _client_id() -> str:
@@ -52,12 +60,8 @@ def _client_secret() -> str:
 
 
 def _redirect_uri() -> str:
-    # Дефолт переведён на botkin.health (#387). Whoop-app ни разу не был активирован
-    # в проде (WHOOP_CLIENT_ID/SECRET не заданы, ни одного подключения — проверено
-    # 24.08.2026), так что менять redirect не с чем координировать: не зарегистрирован
-    # ни на одном реальном Whoop-портале. Если Дима (см. todo.md) когда-нибудь создаст
-    # app — вписывать сразу этот URL.
-    return os.environ.get("WHOOP_REDIRECT_URI", "https://botkin.health/whoop/callback")
+    # Адрес этой установки; тот же URL должен быть вписан в приложение на Whoop-портале.
+    return os.environ.get("WHOOP_REDIRECT_URI") or f"{public_base_url()}/whoop/callback"
 
 
 def _state_secret() -> str:
@@ -92,17 +96,21 @@ def _parse_state(state: str) -> str | None:
 
 
 def load_tokens() -> dict:
-    if _TOKENS_PATH.exists():
+    path = _tokens_path()
+    if not path.exists():
+        path = _LEGACY_TOKENS_PATH
+    if path.exists():
         try:
-            return json.loads(_TOKENS_PATH.read_text())
+            return json.loads(path.read_text())
         except Exception:
             logger.exception("whoop_tokens.json unreadable")
     return {}
 
 
 def save_tokens(all_tokens: dict) -> None:
-    _TOKENS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    _TOKENS_PATH.write_text(json.dumps(all_tokens, indent=2, ensure_ascii=False))
+    path = _tokens_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(all_tokens, indent=2, ensure_ascii=False))
 
 
 def _store_user_tokens(uid: str, tok: dict) -> None:

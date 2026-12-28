@@ -555,7 +555,7 @@ html.embed { overflow-x: hidden; }
     <!-- Panel 5: SCORE2 -->
     <div class="panel-content" id="panel-5">
       <div class="panel-source">Источник: <a href="https://academic.oup.com/eurheartj/article/42/25/2439/6297709" target="_blank">European Society of Cardiology · SCORE2 (2021)</a> &nbsp;·&nbsp; 10-летний риск ССЗ для Европы</div>
-      <div class="panel-explainer">Что показывает: 10-летнюю вероятность смертельного или несмертельного инфаркта/инсульта. Учитывает возраст, пол, курение, давление, холестерин, регион. Золотой стандарт в Европе для решения «нужны ли статины». Россия относится к региону высокого риска по классификации ESC.</div>
+      <div class="panel-explainer">Что показывает: 10-летнюю вероятность смертельного или несмертельного инфаркта/инсульта. Учитывает возраст, пол, курение, давление, холестерин, регион. Решение о лекарствах по этой цифре принимает врач. Россия относится к региону высокого риска по классификации ESC.</div>
       <div id="score2-panel"></div>
     </div>
 
@@ -1433,9 +1433,9 @@ bioRefs.map(([k, nm, lo, hi, sys]) => {
           const dateStr = m.date && m.date !== '—' ? m.date : '';
           const staleBadge = m.stale_note ? ` <span style="color:${COLOR.y};font-size:9px;font-weight:700;">${m.stale_note}</span>` : '';
           // Артефакт-бейдж: 🔶 если креатинин завышен из-за активного креатина и т.п.
-          // Tooltip = explanation + corrected value (если есть).
+          // Tooltip = explanation.
           const artBadge = m.supplement_artefact
-            ? ` <span title="${(m.supplement_artefact_note||'').replace(/"/g,'&quot;')}${m.corrected_note ? ' — ' + m.corrected_note.replace(/"/g,'&quot;') : ''}" style="color:#ff9a3c;font-size:11px;font-weight:700;cursor:help;">🔶</span>`
+            ? ` <span title="${(m.supplement_artefact_note||'').replace(/"/g,'&quot;')}" style="color:#ff9a3c;font-size:11px;font-weight:700;cursor:help;">🔶</span>`
             : '';
           return `<div style="background:var(--bg2);border-radius:6px;padding:5px 10px;font-size:11px;border-left:2px solid ${c};">
             <span style="color:${COLOR.muted};">${m.name}</span>&nbsp;<span style="color:${c};font-weight:700;">${ic}&nbsp;${valStr}</span>${m.unit ? `<span style="color:${COLOR.dim};font-size:9px;"> ${m.unit}</span>` : ''}${dateStr ? `<span style="color:${COLOR.dim};font-size:9px;"> · ${dateStr}</span>` : ''}${staleBadge}${artBadge}

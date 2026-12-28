@@ -6,7 +6,7 @@ Create Date: 2026-08-21
 
 Таблица под самообслуживание CGM: пользователь вводит креды своего
 follower-аккаунта LibreLinkUp в /connect_cgm, а не передаёт их администратору
-для правки прод-.env (см. docs/researches/2026-08-17-cgm-follower-self-service.md).
+для правки прод-.env (см. docs/research/2026-08-17-cgm-follower-self-service.md).
 
 Пароль пишется только зашифрованным (core.infra.secrets, env SECRETS_KEY) —
 колонка называется password_enc, чтобы plaintext туда не заехал незамеченным.

@@ -12,6 +12,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "telegram-bot"))
 
+import pytest
+
 from core.food.nutrition import process_llm_food_data
 from handlers.photo import build_router_result_from_menu_data, menu_data_from_router_data
 from services.state_helpers import create_photo_state
@@ -67,3 +69,62 @@ def test_no_fraction_keeps_full_total():
 
 def test_empty_router_data_gives_none():
     assert menu_data_from_router_data({"dish_name": "X"}) is None
+
+
+# ── Доля в подписи: ровно один раз через весь обработчик фото ────────────────
+
+
+async def _photo_card_calories(tmp_path, caption, router_data):
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    from handlers.photo import process_photos_list
+    from services.state import state_manager
+
+    uid = 100411
+    state_manager.clear_state(str(uid))
+    photo = tmp_path / "p.jpg"
+    photo.write_bytes(b"\xff\xd8\xff\xe0")
+    card = AsyncMock()
+    card.message_id = 1
+    msg = AsyncMock()
+    msg.from_user = MagicMock(id=uid)
+    msg.caption, msg.text, msg.media_group_id = caption, None, None
+    msg.photo = [MagicMock(file_id="f")]
+    msg.answer = AsyncMock(return_value=card)
+    with (
+        patch("core.vision.ocr_weight.parse_weight_screenshot", return_value=None),
+        patch("core.llm.router.analyze_message", return_value={"type": "food", "data": router_data}),
+        patch("handlers.photo.parse_menu_photo", return_value=None),
+        patch("handlers.photo.record_food_card_shown", AsyncMock()),
+    ):
+        await process_photos_list(msg, [photo])
+    data = state_manager.get_state(str(uid)).data
+    state_manager.clear_state(str(uid))
+    return data["meal_totals"]["calories"], card.edit_text.call_args.args[0]
+
+
+def _dish(fraction, kcal=800):
+    item = {"name": "Лазанья", "weight": 400, "calories": kcal, "protein": 40, "fats": 40, "carbs": 70}
+    if not kcal:
+        item = {"name": "Лазанья", "weight": 400}  # модель не дала КБЖУ
+    data = {"dish_name": "Лазанья", "items": [item]}
+    if fraction is not None:
+        data["eaten_fraction"] = fraction
+    return data
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fraction", [0.5, None, 1])
+async def test_half_in_caption_applied_exactly_once(tmp_path, fraction):
+    calories, card_text = await _photo_card_calories(tmp_path, "съел половину", _dish(fraction))
+    assert calories == pytest.approx(400, abs=1)
+    assert "× 0.5" in card_text
+
+
+@pytest.mark.asyncio
+async def test_half_applied_once_when_zero_kcal_recalculated(tmp_path):
+    """Модель вернула 0 ккал → КБЖУ пересчитываются до разбора подписи; доля там терялась."""
+    full, _ = await _photo_card_calories(tmp_path, "лазанья", _dish(None, kcal=0))
+    half, _ = await _photo_card_calories(tmp_path, "съел половину", _dish(0.5, kcal=0))
+    assert full > 0
+    assert half == pytest.approx(full / 2, abs=1)

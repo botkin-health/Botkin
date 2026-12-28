@@ -69,7 +69,7 @@
 
 ## Стек одной строкой
 
-Python 3.11 · aiogram 3 (Telegram через webhook) · FastAPI · SQLAlchemy 2 (Mapped style) + Alembic · PostgreSQL 16 (RLS) · GPT-4o/Gemini (парсинг еды) + Anthropic Claude (BotkinClaw-агент) · Telegram Bot API + Mini App (4 таба) + MCP-коннектор · Docker Compose · Hetzner VPS · деплой через GitHub Actions/GHCR.
+Python 3.11 · aiogram 3 (Telegram через webhook) · FastAPI · SQLAlchemy 2 (Mapped style) + Alembic · PostgreSQL 15 (RLS) · GPT-4o/Gemini (парсинг еды) + Anthropic Claude (BotkinClaw-агент) · Telegram Bot API + Mini App (4 таба) + MCP-коннектор · Docker Compose · Hetzner VPS · деплой через GitHub Actions/GHCR.
 
 ## Что бот умеет (одной строкой)
 

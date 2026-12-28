@@ -6,9 +6,12 @@
 dry-run по умолчанию; ``--apply`` записывает.
 
 Запуск на сервере (через robot-run workflow или SSH):
-    docker exec <bot> python -m scripts.retro_match_verified_products              # dry-run, все юзеры
-    docker exec <bot> python -m scripts.retro_match_verified_products --user 895655 # один юзер
-    docker exec <bot> python -m scripts.retro_match_verified_products --apply       # запись
+    docker exec <bot> python -m scripts.retro_match_verified_products --user <ID>          # dry-run, один юзер
+    docker exec <bot> python -m scripts.retro_match_verified_products --user <ID> --apply  # запись
+    docker exec <bot> python -m scripts.retro_match_verified_products --all                # все юзеры
+
+Охват указывается всегда: --user или --all. По умолчанию печатаются только счётчики;
+что именно меняется — с --details (в логи CI не выводить: репозиторий публичный).
 
 Идемпотентно: повторный прогон не находит изменений (epsilon-порог в ядре).
 Вне scope (follow-up #257): LLM-vision повторное распознавание фото и сиротский
@@ -22,9 +25,10 @@ import sys
 from typing import List, Optional, Tuple
 
 from core.food.retro_match import DEFAULT_EPSILON, RetroFix, plan_record_fix
-from database import SessionLocal
-from database.crud import get_verified_products
+from database import SessionLocal, system_session
+from database.crud import get_user_by_telegram_id, get_verified_products
 from database.models import NutritionLog
+from database.rls import bind_user
 
 
 def scan(
@@ -83,17 +87,27 @@ def main() -> int:
         description="Ретро-ре-матч КБЖУ nutrition_log по справочнику verified_products (#257)."
     )
     parser.add_argument("--apply", action="store_true", help="Записать изменения. По умолчанию — dry-run.")
-    parser.add_argument("--user", type=int, default=None, help="Только этот telegram_id (иначе все).")
+    scope = parser.add_mutually_exclusive_group(required=True)
+    scope.add_argument("--user", type=int, help="Только этот telegram_id.")
+    scope.add_argument("--all", action="store_true", help="Все пользователи.")
+    parser.add_argument("--details", action="store_true", help="Печатать блюда и значения (медданные).")
     parser.add_argument("--limit", type=int, default=None, help="Ограничить число проверяемых записей.")
     args = parser.parse_args()
 
-    db = SessionLocal()
+    # Под hv_app без контекста RLS не отдаёт ни строки: один пользователь — с его
+    # контекстом, все — системной сессией (ADR-0014).
+    db = system_session() if args.all else SessionLocal()
     try:
+        if not args.all:
+            bind_user(db, args.user)
+            if get_user_by_telegram_id(db, args.user) is None:
+                print("Пользователь с таким ID не найден.", file=sys.stderr)
+                return 1
         fixes, checked = scan(db, user_id=args.user, limit=args.limit)
         print(f"Проверено записей: {checked}")
         print(f"С исправлениями:   {len(fixes)}")
         print(f"Без изменений:     {checked - len(fixes)}")
-        if fixes:
+        if fixes and args.details:
             print("\nПредлагаемые правки:")
             for rec, fix in fixes:
                 _print_fix(rec, fix)

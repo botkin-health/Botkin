@@ -3,8 +3,8 @@
 Context — these guard the multi-user safety fix:
 - DEFAULT_SUPPLEMENTS no longer carries the owner's personal protocol, so new
   users must NOT inherit anyone else's supplements.
-- migrate_legacy_supplements() fixes only STRUCTURAL issues (deprecated slot,
-  over-long doses) while preserving each user's own list — it must never wipe data.
+- migrate_legacy_supplements() fixes only STRUCTURAL issues (deprecated slot)
+  while preserving each user's own list — it must never wipe data.
 - dose_from_user_schedule() resolves a dose from the user's OWN configured
   schedule only — never a cross-user default.
 
@@ -36,8 +36,8 @@ def test_deprecated_post_workout_slot_needs_migration():
     assert needs_legacy_migration([{"name": "Whey", "slot": "post_workout", "dose": "2 ложки"}]) is True
 
 
-def test_over_long_dose_needs_migration():
-    assert needs_legacy_migration([{"name": "X", "slot": "evening", "dose": "a" * 13}]) is True
+def test_long_dose_is_not_a_format_issue():
+    assert needs_legacy_migration([{"name": "X", "slot": "evening", "dose": "500 мг через день"}]) is False
 
 
 def test_well_formed_schedule_does_not_need_migration():
@@ -52,9 +52,9 @@ def test_migration_remaps_post_workout_to_evening():
     assert result == [{"name": "Whey", "slot": "evening", "dose": "2 ложки"}]
 
 
-def test_migration_truncates_over_long_dose():
-    result = migrate_legacy_supplements([{"name": "X", "slot": "evening", "dose": "1234567890123456"}])
-    assert len(result[0]["dose"]) <= 12
+def test_migration_keeps_long_dose_and_extra_fields():
+    item = {"name": "X", "slot": "post_workout", "dose": "500 мг через день", "note": "курс"}
+    assert migrate_legacy_supplements([item]) == [{**item, "slot": "evening"}]
 
 
 def test_migration_preserves_user_own_list_not_owner_defaults():

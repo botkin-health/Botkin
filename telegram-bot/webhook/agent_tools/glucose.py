@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from database.models import GlucoseReading
 from webhook.jwt_auth import get_agent_user, get_db
-from core.health.glucose_stats import compute_glucose_stats, glucose_staleness
+from core.health.glucose_stats import GLUCOSE_FUTURE_TOLERANCE, compute_glucose_stats, glucose_staleness
 from core.health.glucose_runtime import refresh_glucose_for_telegram as _refresh_glucose, LoginOnCooldownError
 from .common import _get_user_tz, _dt_isoformat_local
 
@@ -73,8 +73,9 @@ async def recent_glucose(
     max_points = 96
 
     # Все точки окна в хронологическом порядке (одним запросом — и для статистики, и для прореживания).
+    not_future = GlucoseReading.ts <= datetime.now(timezone.utc) + GLUCOSE_FUTURE_TOLERANCE
     q = db.query(GlucoseReading.ts, GlucoseReading.value, GlucoseReading.trend).filter(
-        GlucoseReading.user_id == user.telegram_id, GlucoseReading.ts >= since
+        GlucoseReading.user_id == user.telegram_id, GlucoseReading.ts >= since, not_future
     )
     if until is not None:
         q = q.filter(GlucoseReading.ts < until)
@@ -90,7 +91,7 @@ async def recent_glucose(
         now_utc = datetime.now(timezone.utc)
         ever_ts, ever_count = (
             db.query(func.max(GlucoseReading.ts), func.count(GlucoseReading.ts))
-            .filter(GlucoseReading.user_id == user.telegram_id)
+            .filter(GlucoseReading.user_id == user.telegram_id, not_future)
             .one()
         )
         empty: dict[str, Any] = {
@@ -134,7 +135,7 @@ async def recent_glucose(
         **window_desc,
         "total_count": total,
         "returned_count": len(points),
-        "stats": compute_glucose_stats(values),
+        "stats": compute_glucose_stats(values, [ts for ts, _, _ in rows]),
         "downsampled": downsampled,
         "points": points,
         "refresh_skipped": refresh_skipped,
@@ -155,16 +156,19 @@ async def glucose_stats(
 
     now = datetime.now(timezone.utc)
     since = now - timedelta(days=days)
-    values = [
-        float(v)
-        for (v,) in db.query(GlucoseReading.value)
-        .filter(GlucoseReading.user_id == user.telegram_id, GlucoseReading.ts >= since)
+    rows = (
+        db.query(GlucoseReading.ts, GlucoseReading.value)
+        .filter(
+            GlucoseReading.user_id == user.telegram_id,
+            GlucoseReading.ts >= since,
+            GlucoseReading.ts <= now + GLUCOSE_FUTURE_TOLERANCE,
+        )
         .all()
-    ]
+    )
     return {
         "status": "ok",
         "days": days,
         "since": since.date().isoformat(),
         "until": now.date().isoformat(),
-        "stats": compute_glucose_stats(values),
+        "stats": compute_glucose_stats([float(v) for _, v in rows], [ts for ts, _ in rows]),
     }

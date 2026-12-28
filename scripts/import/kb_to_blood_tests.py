@@ -80,7 +80,7 @@ def _extract_rows(kb: dict, user_id: int) -> Iterable[dict]:
                 continue
 
             # Prefer the more specific analysis_type over generic 'type'.
-            # Some KBs (e.g. Andrey's) use 'subtype' (biochemistry/cbc/coagulation).
+            # Some KBs use 'subtype' (biochemistry/cbc/coagulation).
             test_type = entry.get("analysis_type") or entry.get("type") or entry.get("subtype") or default_type
             # Some hormone entries use type="DHT" — keep as-is
 

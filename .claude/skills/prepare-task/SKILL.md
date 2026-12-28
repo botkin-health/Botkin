@@ -65,7 +65,7 @@ git worktree add .claude/worktrees/<slug> -b <feat|fix|…>/<slug> origin/dev
 - **Report** — итог фазы комментарием в issue (`gh issue comment <N>`).
 
 ### 4.4 Опц. ресёрч — `/research`
-Если без внешнего знания план мутный. Результат → `docs/researches/YYYY-MM-DD-<тема>.md` (папку создать при первом использовании).
+Если без внешнего знания план мутный. Результат → `docs/research/YYYY-MM-DD-<тема>.md` (папку создать при первом использовании).
 
 ### 4.5 Прожарка плана — `/grill-with-docs`
 Против доменной модели: `CLAUDE.md`, `docs/ai_context/01_architecture.md`, ADR `docs/architecture/decisions/`, `docs/agents/domain.md`.
