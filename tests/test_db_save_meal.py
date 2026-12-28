@@ -121,3 +121,25 @@ def test_long_meal_name_is_truncated_to_column_limit(test_db):
     assert isinstance(result, int)
     row = test_db.query(NutritionLog).filter(NutritionLog.id == result).one()
     assert row.meal_name == long_name[:255]
+
+
+def test_different_food_with_same_key_is_saved_separately(test_db):
+    """Другая еда с тем же днём, временем и названием — не повтор, терять её нельзя."""
+
+    def _meal(product, kcal):
+        return {
+            "meal_items": [{"product": product, "weight_g": 100, "calories": kcal}],
+            "meal_totals": {"calories": kcal, "protein": 1, "fats": 1, "carbs": 1},
+            "meal_time": "13:00",
+        }
+
+    long_name = "Обед " + "x" * 300  # суффикс не должен выйти за VARCHAR(255)
+    with patch("helpers.db_save.SessionLocal", return_value=test_db):
+        ids = [save_meal_to_db(_meal(p, k), long_name, user_id=42) for p, k in (("Суп", 200), ("Хлеб", 90))]
+        repeat = save_meal_to_db(_meal("Хлеб", 90), long_name, user_id=42)
+
+    assert None not in ids and len(set(ids)) == 2
+    assert repeat == ids[1]
+    rows = test_db.query(NutritionLog).filter(NutritionLog.user_id == 42).all()
+    assert sum(r.totals["calories"] for r in rows) == 290
+    assert all(len(r.meal_name) <= 255 for r in rows)

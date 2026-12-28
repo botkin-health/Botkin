@@ -1818,8 +1818,12 @@ async def handle_text_message(message: Message, user_id: int, state: FSMContext,
                 text="❌ Отмена",
                 callback_data=MealConfirmationCallback(action="cancel", meal_type="regular").pack(),
             )
-            await processing_msg.edit_text(response, parse_mode="HTML", reply_markup=builder.as_markup())
+            sent_msg = await processing_msg.edit_text(response, parse_mode="HTML", reply_markup=builder.as_markup())
             await record_food_card_shown(int(user_id), "text")
+            preview_message_id = getattr(sent_msg, "message_id", None)
+            if preview_message_id is not None:
+                new_state.data = {**new_state.data, "preview_message_id": preview_message_id}
+                state_manager.set_state(user_id, new_state)
             return
 
         else:
