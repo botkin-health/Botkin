@@ -1,99 +1,56 @@
-# Документация Botkin — Index
+# Документация Botkin
 
-Карта-навигатор. Если ищешь что-то — начни отсюда.
+## Начать
 
----
-
-## 🎯 Понять проект
-
-| Вопрос | Куда смотреть |
+| Задача | Страница |
 |---|---|
-| Что такое Botkin, куда движется | [`../CLAUDE.md`](../CLAUDE.md) — vision и архитектурные принципы |
-| **Я новый в команде — что настроить на старте** | [`getting-started.md`](getting-started.md) — Claude Code, плагины, запуск бота |
-| Что в работе сейчас / что дальше | [`ROADMAP.md`](ROADMAP.md) — NOW / NEXT / LATER / VISION / DONE |
-| История по версиям | [`../CHANGELOG.md`](../CHANGELOG.md) (если есть) или релизы на GitHub |
-| История по сессиям с Claude | [`ai_context/AI_CHANGELOG.md`](ai_context/AI_CHANGELOG.md) |
+| Пользоваться ботом | [Руководство](user_guide/ru/README.md) |
+| Запустить у себя | [self-hosting.md](self-hosting.md) |
+| Внести изменение | [CONTRIBUTING.md](../CONTRIBUTING.md), [getting-started.md](getting-started.md) |
+| Понять, куда движется проект | [vision.md](architecture/vision.md), [ROADMAP.md](ROADMAP.md) |
 
-## 🏗 Архитектура и решения
+## Как устроено
 
-| Вопрос | Куда смотреть |
+| Тема | Страница |
 |---|---|
-| Текущая архитектура (data flow, компоненты) | [`ai_context/01_architecture.md`](ai_context/01_architecture.md) |
-| Что откуда тянется (источники данных) | [`ai_context/02_data_sources.md`](ai_context/02_data_sources.md) |
-| Пайплайн данных здоровья (KB, HAE, XML, импортёры) | [`ai_context/06_health_data_pipeline.md`](ai_context/06_health_data_pipeline.md) |
-| AI-агент BotkinClaw | [`ai_context/botkinclaw.md`](ai_context/botkinclaw.md) |
-| Vision проекта | [`architecture/vision.md`](architecture/vision.md) |
-| Секреты, токены, Zepp reauth | [`operations/secrets-and-tokens.md`](operations/secrets-and-tokens.md) |
-| Схема БД, таблицы, конвенции | [`ai_context/03_database_schema.md`](ai_context/03_database_schema.md) |
-| Workflow'ы разработки | [`ai_context/04_workflows.md`](ai_context/04_workflows.md) |
-| **ADR — почему такой выбор / почему отвергнут подход** | [`architecture/decisions/`](architecture/decisions/) |
-| **Активные проекты со статусом** | [`projects/`](projects/) — каждая папка имеет `STATUS.md` |
-| State management | [`architecture/STATE_MANAGEMENT.md`](architecture/STATE_MANAGEMENT.md) |
+| Архитектура | [01_architecture.md](ai_context/01_architecture.md) |
+| Источники данных | [02_data_sources.md](ai_context/02_data_sources.md) |
+| Схема базы | [03_database_schema.md](ai_context/03_database_schema.md) |
+| Рабочие процессы | [04_workflows.md](ai_context/04_workflows.md) |
+| Путь данных здоровья | [06_health_data_pipeline.md](ai_context/06_health_data_pipeline.md) |
+| ИИ-агент BotkinClaw | [botkinclaw.md](ai_context/botkinclaw.md) |
+| Состояния диалога | [STATE_MANAGEMENT.md](architecture/STATE_MANAGEMENT.md) |
+| Почему выбрано именно так | [Архитектурные решения](architecture/decisions/README.md) |
 
-## 🛠 Операции и деплой
+## Работа с данными
 
-| Вопрос | Куда смотреть |
+| Тема | Страница |
 |---|---|
-| Как деплоить | [`DEPLOYMENT.md`](DEPLOYMENT.md) |
-| Бэкап и восстановление | [`BACKUP_GUIDE.md`](BACKUP_GUIDE.md), [`RESTORE_BACKUP.md`](RESTORE_BACKUP.md) |
-| Cron-задачи на сервере | [`CRON_SETUP.md`](CRON_SETUP.md) |
-| Релизный workflow | [`RELEASING.md`](RELEASING.md) |
-| **Куда класть личные данные (privacy)** | [`operations/personal-data.md`](operations/personal-data.md) |
-| Архитектурный аудит проекта | [`2026-04-21-architectural-review.md`](2026-04-21-architectural-review.md) |
+| Запись еды: контекст и формат | [05_food_logging_context.md](ai_context/05_food_logging_context.md), [PROMPT_FOR_CLAUDE_MEAL_FORMAT.md](PROMPT_FOR_CLAUDE_MEAL_FORMAT.md) |
+| Формат медицинской базы | [kb-schema.md](operations/kb-schema.md), [лекарства](data_schemas/kb_medications.md) |
+| Анализ данных пользователя | [DATA_ANALYSIS_PROTOCOL.md](DATA_ANALYSIS_PROTOCOL.md), [LONGEVITY_BENCHMARKS.md](LONGEVITY_BENCHMARKS.md) |
+| Вход в Garmin | [GARMIN_AUTH_GUIDE.md](ai_context/GARMIN_AUTH_GUIDE.md) |
+| Выгрузка из ЕМИАС | [emias_extraction_guide.md](emias_extraction_guide.md) |
 
-## 👥 Пользователи и онбординг
+## Сервер botkin.health
 
-| Вопрос | Куда смотреть |
+| Тема | Страница |
 |---|---|
-| Пользовательский гид (mkdocs) | [`user_guide/ru/docs/`](user_guide/ru/docs/) |
-| Скриншоты бота | [`user_guide/screenshots/`](user_guide/screenshots/) |
-| Лендинг botkin.health | [`landing/`](landing/) |
+| Выкладка | [DEPLOYMENT.md](DEPLOYMENT.md), [RELEASING.md](RELEASING.md) |
+| Сервер | [server.md](operations/server.md) |
+| Копии и восстановление | [BACKUP_GUIDE.md](BACKUP_GUIDE.md), [RESTORE_BACKUP.md](RESTORE_BACKUP.md) |
+| Секреты | [secrets-and-tokens.md](operations/secrets-and-tokens.md) |
+| Сайт | [landing/README.md](landing/README.md) |
 
-## 🔬 Research и идеи
+## Исследования
 
-| Вопрос | Куда смотреть |
+Обзоры, замеры и сравнения с датами лежат в [`research/`](research/). Они описывают знания на дату в имени файла.
+
+## Куда писать новое
+
+| Что | Куда |
 |---|---|
-| Wearables MCP review | [`research/2026-04-17_wearables-mcp.md`](research/2026-04-17_wearables-mcp.md) |
-| Decision history (NanoClaw, и т.п.) | [`architecture/decisions/`](architecture/decisions/) |
-
-## 🧪 Контекст для AI и data analysis
-
-| Вопрос | Куда смотреть |
-|---|---|
-| Как анализировать данные пользователя | [`DATA_ANALYSIS_PROTOCOL.md`](DATA_ANALYSIS_PROTOCOL.md) |
-| Контекст для логирования еды | [`ai_context/05_food_logging_context.md`](ai_context/05_food_logging_context.md) |
-| Промпт для LLM-парсера еды | [`PROMPT_FOR_CLAUDE_MEAL_FORMAT.md`](PROMPT_FOR_CLAUDE_MEAL_FORMAT.md) |
-| ЕМИАС экстракция | [`emias_extraction_guide.md`](emias_extraction_guide.md) |
-| Garmin authentication | [`ai_context/GARMIN_AUTH_GUIDE.md`](ai_context/GARMIN_AUTH_GUIDE.md) |
-| Longevity benchmarks | [`LONGEVITY_BENCHMARKS.md`](LONGEVITY_BENCHMARKS.md) |
-| Reference: Wellally blueprint | [`ai_context/reference_wellally_blueprint.md`](ai_context/reference_wellally_blueprint.md) |
-
----
-
-## 📌 Куда что писать (правила процесса)
-
-| Когда | Куда |
-|---|---|
-| Принял архитектурное решение (выбрал подход / отверг альтернативу) | Создать **ADR** в `architecture/decisions/NNNN-<slug>.md` (см. шаблон) |
-| Начал новый многошаговый проект | Создать папку `projects/YYYY-MM_<name>/` с `STATUS.md`, `SPEC.md`, опционально `PLAN.md` |
-| Завершил проект | В `STATUS.md` сменить статус → `COMPLETED`, обновить ROADMAP DONE |
-| Отверг проект / спека стала obsolete | Статус → `REJECTED` или `DEFERRED`, **не удалять файл** (это история мышления) |
-| Изменился horizon (NOW/NEXT/LATER/VISION) | Обновить `ROADMAP.md` |
-| Закончил сессию с большим объёмом изменений | Дописать в `ai_context/AI_CHANGELOG.md` |
-| Выпустил версию | Обновить `pyproject.toml`, тег, GitHub Release |
-| Хочу сохранить research / discovery (новая технология, обзор) | `research/YYYY-MM-DD_<topic>.md` |
-| Личные медданные / цели здоровья | **НЕ в репо.** Только в `~/FamilyHealth/<user>/` (см. `operations/personal-data.md`) |
-
----
-
-## 🔒 Чего НЕ должно быть в публичном репо
-
-См. [`operations/personal-data.md`](operations/personal-data.md) — полный чек-лист.
-
-Короче:
-- Имена реальных пользователей (только cohort-термины: owner / family / early_user / external)
-- Диагнозы конкретных людей
-- user_id, telegram_id, email, телефоны
-- Полные пути к личной Google Drive папке
-- Биомаркеры с цифрами конкретных людей
-- Личные цели здоровья (анализы, био-возраст, тренировки)
+| Выбор подхода или отказ от него | `architecture/decisions/NNNN-<slug>.md`, строка в списке решений |
+| Исследование или замер | `research/YYYY-MM-DD_<тема>.md` |
+| Изменение планов | `ROADMAP.md` |
+| Имена, ID, анализы, диагнозы | Никогда в репозиторий: [personal-data.md](operations/personal-data.md) |

@@ -48,7 +48,7 @@ TIMEOUT_S = 60
 
 # $/1M токенов: (input, output, cache_write, cache_read). Источники — официальные
 # страницы цен, проверены 2026-09-13 (Haiku 5.5, Sonnet 5.5, luna, Groq/Cerebras/DeepSeek —
-# 2026-10-18, docs/researches/food-fast-llm-benchmark.md); для Gemini/OpenAI cache_write=0 (неявный кэш).
+# 2026-10-18, docs/research/food-fast-llm-benchmark.md); для Gemini/OpenAI cache_write=0 (неявный кэш).
 PRICING = {
     "claude-sonnet-4-6": (3.00, 15.00, 3.75, 0.30),
     "claude-sonnet-5": (2.00, 10.00, 2.50, 0.20),

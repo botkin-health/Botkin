@@ -1,6 +1,6 @@
-﻿# Онбординг нового члена команды
+# Разработка Botkin с Claude Code
 
-Что сделать на старте, чтобы заработали и Claude Code (агентский тулинг), и сам бот Botkin.
+Эта страница нужна, если ты пишешь код с Claude Code. Обычный путь разработчика: [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 ---
 
@@ -51,42 +51,11 @@ claude plugin list   # проверка: все 3 enabled
 
 ---
 
-## 2. Botkin — запуск самого бота
+## 2. Бот и тесты
 
-> Это про приложение, не про Claude Code. Нужно, только если будешь запускать/деплоить бот.
-
-### 2.1. Секреты
-
-Создай `.env` из шаблона и заполни ключи (в git **не коммитится**, бери у владельца / из секрет-хранилища):
-
-```bash
-cp .env.example .env
-# заполнить: TELEGRAM_BOT_TOKEN, ANTHROPIC_API_KEY, OPENAI_API_KEY, БД,
-# а также (для деплоя) TELEGRAM_WEBHOOK_SECRET, WHOOP_STATE_SECRET — openssl rand -hex 32
-```
-
-### 2.2. Зависимости и тесты
-
-```bash
-# Python 3.13 (как в CI)
-pip install -r requirements.txt
-
-# Тесты (in-memory SQLite, dummy-ключи ставит conftest.py — env не нужны):
-PYTHONPATH=. pytest tests/ \
-  --ignore=tests/integration \
-  --ignore=tests/test_nutrition_parsing.py
-
-ruff check . && ruff format --check .
-```
-
-### 2.3. Деплой
-
-Деплой — **только через GitHub Actions** (workflow «Deploy prod»: Actions → «Deploy prod» →
-Run workflow, или `gh workflow run deploy-prod.yml -f branch=main`). Workflow собирает образ,
-пушит в GHCR и по SSH тянет его на сервере (pull-only). Подробности — в [docs/DEPLOYMENT.md](DEPLOYMENT.md).
-
-> ⚠️ Перед первым деплоем убедись, что на сервере в `.env` заданы `TELEGRAM_WEBHOOK_SECRET`
-> и `WHOOP_STATE_SECRET` — без них webhook останется без аутентификации, а WHOOP-привязка упадёт.
+- Тесты и линтер: [CONTRIBUTING.md](../CONTRIBUTING.md). Ключи и база не нужны.
+- Запуск бота: [self-hosting.md](self-hosting.md) с отдельным тестовым токеном.
+- Выкладка на botkin.health: [DEPLOYMENT.md](DEPLOYMENT.md), только через GitHub Actions.
 
 ---
 

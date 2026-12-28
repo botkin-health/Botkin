@@ -3,7 +3,7 @@
 **Дата:** 2026-06-14
 **Статус:** Accepted
 **Автор:** Игорь Николаев
-**Связи:** [#83](https://github.com/botkin-health/Botkin/issues/83), ресёрч `docs/researches/2026-06-14-alembic-vs-flyway.md`
+**Связи:** [#83](https://github.com/botkin-health/Botkin/issues/83), ресёрч `docs/research/2026-06-14-alembic-vs-flyway.md`
 
 ## Контекст
 
@@ -13,7 +13,7 @@
 
 ## Решение
 
-**Внедряем Alembic** (не Flyway/Liquibase). Обоснование — `docs/researches/2026-06-14-alembic-vs-flyway.md`: Alembic — чистый Python без JVM (Flyway тянет Java-рантайм в Docker), нативная связка с SQLAlchemy 2.0, `autogenerate` из моделей, поддержка async-движка. Для Python/SQLAlchemy-проекта — не близкий выбор.
+**Внедряем Alembic** (не Flyway/Liquibase). Обоснование — `docs/research/2026-06-14-alembic-vs-flyway.md`: Alembic — чистый Python без JVM (Flyway тянет Java-рантайм в Docker), нативная связка с SQLAlchemy 2.0, `autogenerate` из моделей, поддержка async-движка. Для Python/SQLAlchemy-проекта — не близкий выбор.
 
 Ключевые решения реализации:
 

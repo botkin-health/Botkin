@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security report / Уязвимость
+    url: https://github.com/botkin-health/Botkin/security/advisories/new
+    about: Please report privately / Сообщи приватно

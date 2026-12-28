@@ -4,7 +4,7 @@
 Зачем: до этого модуля в проекте не было НИ ОДНОГО механизма шифрования —
 `users.garmin_password` лежит plaintext, а колонки `encrypted_*_key` не читаются
 и не пишутся нигде. Поэтому чужие пароли приходилось держать в `.env` прода
-(см. docs/researches/2026-08-17-cgm-follower-self-service.md).
+(см. docs/research/2026-08-17-cgm-follower-self-service.md).
 
 Алгоритм: Fernet (AES-128-CBC + HMAC-SHA256) из `cryptography`. Ключ — env
 `SECRETS_KEY`, 32 байта в base64url (ровно то, что печатает `generate_key()`).

@@ -7,7 +7,7 @@
 **Дата:** 2026-05-21
 **Статус:** Accepted
 **Автор:** Александр Лысковский
-**Связи:** [ADR-0001](0001-nanoclaw-ephemeral-not-persistent.md), [project 2026-05_nanoclaw-agent-bot](../../projects/2026-05_nanoclaw-agent-bot/)
+**Связи:** [ADR-0001](0001-nanoclaw-ephemeral-not-persistent.md)
 
 ## Контекст
 

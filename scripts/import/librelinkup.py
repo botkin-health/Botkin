@@ -14,7 +14,7 @@
 Креды: LLU_EMAIL / LLU_PASSWORD в .env. Регион — EU (аккаунт Netherlands).
 Доп. региональные followers (напр. RU-пациенты, которых EU-follower не видит): env
 LLU_FOLLOWERS (JSON-список {region,email,password}) — см. collect_rows_all().
-API неофициальный (pylibrelinkup) — может меняться; см. docs/researches/2026-06-14-cgm-librelinkup-integration.md.
+API неофициальный (pylibrelinkup) — может меняться; см. docs/research/2026-06-14-cgm-librelinkup-integration.md.
 
 Использование:
     python scripts/import/librelinkup.py

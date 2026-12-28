@@ -261,7 +261,7 @@ core/
 
 **Отзыв:** `/my_connections` в боте показывает список PAT с кнопкой «❌ Отозвать» (soft-delete через `revoked_at`; уже выданные JWT доживают до истечения своего TTL ~5 мин).
 
-Дизайн и отклонённые альтернативы — [ADR-0006](../architecture/decisions/0006-mcp-connector-pat-jwt.md) и `docs/researches/2026-06-28-mcp-connector.md`.
+Дизайн и отклонённые альтернативы — [ADR-0006](../architecture/decisions/0006-mcp-connector-pat-jwt.md) и `docs/research/2026-06-28-mcp-connector.md`.
 
 ---
 
