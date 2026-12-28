@@ -478,7 +478,13 @@ async def receive_apple_health(
         # Текст исключения наружу не отдаём (утечка внутренностей БД).
         raise HTTPException(status_code=500, detail="Internal error")
 
-    logger.info(f"✅ Apple Health import [{payload.date}]: {'; '.join(saved)}")
+    # Без значений: это медданные. `saved` уходит только в ответ телефону.
+    logger.info(
+        "✅ Apple Health import [%s]: %s; поля: %s",
+        payload.date,
+        ", ".join(item.split(":", 1)[0] for item in saved),
+        ", ".join(sorted(payload.model_fields_set - {"date"})),
+    )
 
     return {
         "status": "ok",
@@ -546,9 +552,8 @@ def _energy_to_kcal(qty: float, units: str, points: int = 1, label: str = "energ
             if points <= 1:
                 return round(qty * _KCAL_PER_MJ, 1)  # мислейбл HAE: это МДж
             logger.warning(
-                "HAE %s: %.3f кДж за %d записей — частичный день, эвристику МДж не применяю (трактую буквально)",
+                "HAE %s: мало кДж за %d записей — частичный день, эвристику МДж не применяю (трактую буквально)",
                 label,
-                qty,
                 points,
             )
         return round(qty / _KJ_PER_KCAL, 1)

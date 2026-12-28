@@ -962,12 +962,10 @@ def create_or_update_activity(
             old_val = getattr(existing, field)
             if monotonic and old_val is not None and new_val < old_val:
                 logger.warning(
-                    "activity[%s %s]: ignoring regression %s %s→%s (partial/stale %s sync)",
+                    "activity[%s %s]: ignoring regression of %s (partial/stale %s sync)",
                     user_id,
                     date,
                     field,
-                    old_val,
-                    new_val,
                     source,
                 )
                 return
