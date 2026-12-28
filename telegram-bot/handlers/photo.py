@@ -82,7 +82,67 @@ from handlers.first_food import record_first_food, record_food_card_shown
 from handlers.meal_preview import CONFIRM_HINT
 from webhook.nutrition_slots import SLOTS, slot_center_time, slot_from_time, slot_label_ru
 
-from typing import List, Optional
+from typing import Any, List, Optional
+
+# Карточки добавок и весов хранят содержимое по id своего сообщения: состояние одно
+# на пользователя, и кнопка под первой карточкой сохраняла содержимое последней.
+_CARD_STATES = {
+    "supplement_cards": "waiting_supplement_confirmation",
+    "weight_cards": "waiting_weight_confirmation",
+}
+
+
+def _remember_card(user_state: UserState, kind: str, message_id: int, payload: list) -> None:
+    cards = {**(user_state.data.get(kind) or {}), str(message_id): payload}
+    user_state.data[kind] = cards
+    state_manager.set_state(user_state.user_id, user_state)
+
+
+def _take_card(user_state: Optional[UserState], kind: str, legacy_key: str, message_id: int) -> Optional[Any]:
+    """Забрать содержимое карточки (повторное нажатие его уже не найдёт).
+
+    Остальные открытые карточки остаются в чистом состоянии: подпись и флаги
+    прошлых фото за ними не тянем. legacy_key — состояния, сохранённые на диск
+    до появления привязки к карточке.
+    """
+    if not user_state:
+        return None
+    data = user_state.data
+    if kind not in data:
+        payload = data.get(legacy_key)
+        if payload is not None:
+            state_manager.clear_state(user_state.user_id)
+        return payload
+    if str(message_id) not in data[kind]:
+        return None
+    payload = data[kind][str(message_id)]
+    left = {
+        k: {mid: v for mid, v in (data.get(k) or {}).items() if (k, mid) != (kind, str(message_id))}
+        for k in _CARD_STATES
+    }
+    left = {k: v for k, v in left.items() if v}
+    if left:
+        state_manager.set_state(
+            user_state.user_id,
+            UserState(user_id=user_state.user_id, state=_CARD_STATES[next(iter(left))], data=left),
+        )
+    else:
+        state_manager.clear_state(user_state.user_id)
+    return payload
+
+
+def _clear_if_current(user_state: UserState) -> None:
+    """Сбросить состояние, если за время записи в БД его не заняла новая карточка."""
+    if state_manager.get_state(user_state.user_id) is user_state:
+        state_manager.clear_state(user_state.user_id)
+
+
+def _bind_meal_card(user_state: UserState, card: Any) -> None:
+    """Запомнить id сообщения-карточки еды: чужая кнопка её не сохранит."""
+    message_id = getattr(card, "message_id", None)
+    if isinstance(message_id, int):
+        user_state.data["preview_message_id"] = message_id
+        state_manager.set_state(user_state.user_id, user_state)
 
 
 async def process_photos_list(
@@ -188,12 +248,17 @@ async def process_photos_list(
             final_text = "\n".join(w_response_lines)
             if processing_msg:
                 await processing_msg.edit_text(final_text, parse_mode="HTML", reply_markup=w_builder.as_markup())
+                w_card = processing_msg
             else:
-                await message.answer(final_text, parse_mode="HTML", reply_markup=w_builder.as_markup())
+                w_card = await message.answer(final_text, parse_mode="HTML", reply_markup=w_builder.as_markup())
+            _remember_card(user_state, "weight_cards", w_card.message_id, recognized_weights)
             return
         else:
             # Если есть и весы и что-то еще - отправляем запрос по весам отдельным сообщением
-            await message.answer("\n".join(w_response_lines), parse_mode="HTML", reply_markup=w_builder.as_markup())
+            w_card = await message.answer(
+                "\n".join(w_response_lines), parse_mode="HTML", reply_markup=w_builder.as_markup()
+            )
+            _remember_card(user_state, "weight_cards", w_card.message_id, recognized_weights)
 
     # ---------------------------
 
@@ -263,7 +328,7 @@ async def process_photos_list(
                 else:
                     user_state.state = "waiting_supplement_confirmation"
                     user_state.data["supplements"] = items
-                state_manager.set_state(user_id, user_state)
+                _remember_card(user_state, "supplement_cards", processing_msg.message_id, items)
 
                 await processing_msg.edit_text(
                     f"💊 <b>Распознал добавки:</b>\n{items_list}\n\nЗаписать как приём сейчас?\n\n{CONFIRM_HINT}",
@@ -297,21 +362,23 @@ async def process_photos_list(
             data = router_result.get("data", {})
             sys_v, dia_v, pulse_v = data.get("systolic"), data.get("diastolic"), data.get("pulse")
             if sys_v and dia_v and (70 <= sys_v <= 250) and (40 <= dia_v <= 150) and (sys_v > dia_v):
-                from helpers.db_save import save_bp_to_db
+                from helpers.db_save import save_bp_to_db, user_measured_at
 
                 telegram_user_id = int(message.from_user.id)
-                # Опциональное время из текста ("в 15:07" → 15:07 МСК сегодня)
-                measured_at = None
+                # Дата — из подписи («вчера», «12.11»), как в тексте; время — из ответа роутера.
+                from handlers.text import extract_date_from_text
+
+                bp_date, _ = extract_date_from_text(caption or "", user_tz=now_in_user_tz(telegram_user_id).tzinfo)
+                hh = mm = None
                 time_str = data.get("measured_at_time")
                 if time_str and ":" in time_str:
                     try:
                         hh, mm = map(int, time_str.split(":")[:2])
-                        if 0 <= hh <= 23 and 0 <= mm <= 59:
-                            # ВАЖНО: now_in_user_tz — модульный импорт; НЕ импортировать его локально в
-                            # функции (иначе UnboundLocalError на всей функции, см. историю text.py af71067).
-                            measured_at = now_in_user_tz(user_id).replace(hour=hh, minute=mm, second=0, microsecond=0)
                     except (ValueError, IndexError):
-                        pass
+                        hh = mm = None
+                has_time = hh is not None and 0 <= hh <= 23 and 0 <= mm <= 59
+                measured_at = user_measured_at(telegram_user_id, bp_date, hh, mm) if (has_time or bp_date) else None
+                date_part = f" за {measured_at.strftime('%d.%m')}" if bp_date else ""
 
                 saved = save_bp_to_db(
                     systolic=sys_v,
@@ -325,7 +392,7 @@ async def process_photos_list(
                     pulse_part = f" пульс {pulse_v}" if pulse_v else ""
                     time_part = f" в {time_str}" if time_str else ""
                     await processing_msg.edit_text(
-                        f"🩺 <b>АД:</b> {sys_v}/{dia_v}{pulse_part}{time_part}\n✅ Записано",
+                        f"🩺 <b>АД:</b> {sys_v}/{dia_v}{pulse_part}{date_part}{time_part}\n✅ Записано",
                         parse_mode="HTML",
                     )
                 else:
@@ -399,7 +466,11 @@ async def process_photos_list(
         ):
             from core.food.nutrition import process_llm_food_data
 
-            meal_items, meal_totals = process_llm_food_data(router_result, caption or "")
+            # Долю съеденного здесь не применяем, а несём дальше в menu_data: её один
+            # раз применит handle_description. Иначе «съел половину» делило дважды.
+            _food = router_result["data"]
+            whole_dish = {**router_result, "data": {**_food, "eaten_fraction": None}}
+            meal_items, meal_totals = process_llm_food_data(whole_dish, caption or "")
             if meal_items and (meal_totals.get("calories") or 0) > 0:
                 menu_data = {
                     "dish_name": dish_name or (meal_items[0].get("product") if meal_items else "Блюдо"),
@@ -408,6 +479,7 @@ async def process_photos_list(
                     "fats": meal_totals.get("fats", 0),
                     "carbs": meal_totals.get("carbs", 0),
                     "weight": dish_weight_from_components(meal_items, "weight_g") or menu_data.get("weight"),
+                    "eaten_fraction": _food.get("eaten_fraction"),
                 }
                 logger.info(
                     f"Пересчитаны КБЖУ (LLM вернул 0): {menu_data.get('dish_name')}, {menu_data.get('calories')} ккал"
@@ -589,8 +661,10 @@ async def process_photos_list(
 
             if processing_msg:
                 await processing_msg.edit_text(response, parse_mode="HTML", reply_markup=builder.as_markup())
+                card = processing_msg
             else:
-                await message.answer(response, parse_mode="HTML", reply_markup=builder.as_markup())
+                card = await message.answer(response, parse_mode="HTML", reply_markup=builder.as_markup())
+            _bind_meal_card(new_state, card)
             await record_food_card_shown(int(user_id), "photo")
             return
 
@@ -1391,7 +1465,7 @@ async def handle_description(
 
     # --- LLM Router Logic ---
     from core.llm.router import analyze_message
-    from core.food.nutrition import process_llm_food_data
+    from core.food.nutrition import process_llm_food_data, router_eaten_fraction
 
     # ИСПРАВЛЕНИЕ: Если menu_data уже распознаны (parse_menu_photo или LLM извлек КБЖУ),
     # используем их напрямую. Учитываем и 0 ккал (напитки типа Cola Zero).
@@ -1522,22 +1596,21 @@ async def handle_description(
             data = router_result.get("data", {})
             sys_v, dia_v, pulse_v = data.get("systolic"), data.get("diastolic"), data.get("pulse")
             if sys_v and dia_v and (70 <= sys_v <= 250) and (40 <= dia_v <= 150) and (sys_v > dia_v):
-                from helpers.db_save import save_bp_to_db
+                from helpers.db_save import save_bp_to_db, user_measured_at
 
                 telegram_user_id = int(message.from_user.id)
-                measured_at = None
+                hh = mm = None
                 time_str = data.get("measured_at_time")
                 if time_str and ":" in time_str:
                     try:
                         hh, mm = map(int, time_str.split(":")[:2])
-                        if 0 <= hh <= 23 and 0 <= mm <= 59:
-                            # ВАЖНО: now_in_user_tz — модульный импорт; НЕ импортировать его локально в
-                            # функции (иначе UnboundLocalError на всей функции, см. историю text.py af71067).
-                            measured_at = now_in_user_tz(telegram_user_id).replace(
-                                hour=hh, minute=mm, second=0, microsecond=0
-                            )
                     except (ValueError, IndexError):
-                        pass
+                        hh = mm = None
+                has_time = hh is not None and 0 <= hh <= 23 and 0 <= mm <= 59
+                measured_at = (
+                    user_measured_at(telegram_user_id, custom_date, hh, mm) if (has_time or custom_date) else None
+                )
+                date_part = f" за {measured_at.strftime('%d.%m')}" if custom_date else ""
 
                 saved = save_bp_to_db(
                     systolic=sys_v,
@@ -1551,7 +1624,7 @@ async def handle_description(
                 time_part = f" в {time_str}" if time_str else ""
                 status = "✅ Записано" if saved else "⚠️ Ошибка записи"
                 await processing_message.edit_text(
-                    f"🩺 <b>АД:</b> {sys_v}/{dia_v}{pulse_part}{time_part}\n{status}",
+                    f"🩺 <b>АД:</b> {sys_v}/{dia_v}{pulse_part}{date_part}{time_part}\n{status}",
                     parse_mode="HTML",
                 )
                 state_manager.clear_state(user_id)
@@ -1748,9 +1821,14 @@ async def handle_description(
     # применяем к уже посчитанным items/totals этой карточки.
     from core.food.modifiers import apply_modifiers, describe_applied, parse_modifiers
 
+    # Долю («съел половину») модель могла вернуть сама — тогда process_llm_food_data
+    # её уже применил, второй раз по подписи не делим (800 → 400, а не 200).
     applied_note = None
     mods = parse_modifiers(full_description)
-    if mods.is_modifier:
+    router_fraction = router_eaten_fraction(llm_data)
+    if mods.fraction is not None and router_fraction is not None:
+        applied_note = f"× {router_fraction:g}"
+    elif mods.is_modifier:
         mod_res = apply_modifiers(meal_items, meal_totals, mods)
         if mod_res.removed or mod_res.fraction is not None or mod_res.items != meal_items:
             meal_items, meal_totals = mod_res.items, mod_res.totals
@@ -2090,8 +2168,10 @@ async def handle_menu_photo(message: Message, menu_data: dict, photo_path: Path,
 
     if processing_message:
         await processing_message.edit_text(response, parse_mode="HTML", reply_markup=keyboard)
+        card = processing_message
     else:
-        await message.answer(response, parse_mode="HTML", reply_markup=keyboard)
+        card = await message.answer(response, parse_mode="HTML", reply_markup=keyboard)
+    _bind_meal_card(user_state, card)
     await record_food_card_shown(int(user_id), "photo")
 
 
@@ -2112,10 +2192,28 @@ async def _maybe_record_first_food(telegram_user_id: int, message) -> None:
     await record_first_food(telegram_user_id, message)
 
 
+# Карточки еды, которые сохраняются прямо сейчас: (user_id, message_id).
+_saving_meal_cards: set = set()
+
+
 @router.callback_query(MealConfirmationCallback.filter())
 async def handle_meal_confirmation(callback: CallbackQuery, callback_data: MealConfirmationCallback):
-    """Обработчик нажатия на кнопки подтверждения сохранения блюда"""
+    """Кнопки карточки еды; второе нажатие, пока первое ещё пишет в БД, гасим."""
+    card = (callback.from_user.id, callback.message.message_id)
+    if card in _saving_meal_cards:
+        await callback.answer("Уже сохраняю…")
+        return
+    if callback_data.action != "save":
+        await _process_meal_confirmation(callback, callback_data)
+        return
+    _saving_meal_cards.add(card)
+    try:
+        await _process_meal_confirmation(callback, callback_data)
+    finally:
+        _saving_meal_cards.discard(card)
 
+
+async def _process_meal_confirmation(callback: CallbackQuery, callback_data: MealConfirmationCallback):
     user_id = str(callback.from_user.id)
     user_state = state_manager.get_state(user_id)
 
@@ -2128,6 +2226,20 @@ async def handle_meal_confirmation(callback: CallbackQuery, callback_data: MealC
     if not user_state or user_state.state != "waiting_confirmation":
         await callback.answer("⚠️ Состояние истекло. Отправьте фото заново.", show_alert=True)
         await callback.message.delete()
+        return
+
+    # Состояние уже принадлежит более новой карточке: старая кнопка не должна ни
+    # сохранить её содержимое, ни сбросить. Текст старой карточки оставляем.
+    card_id = user_state.data.get("preview_message_id")
+    if card_id is not None and card_id != callback.message.message_id:
+        await callback.answer(
+            "⚠️ Карточка устарела: после неё появилась новая. Эта еда не записана — отправь её ещё раз.",
+            show_alert=True,
+        )
+        try:
+            await callback.message.edit_reply_markup(reply_markup=None)
+        except TelegramBadRequest:
+            pass
         return
 
     # Выбор слота на карточке фото без подписи (#181, баг 4): фиксируем слот через
@@ -2160,6 +2272,12 @@ async def handle_meal_confirmation(callback: CallbackQuery, callback_data: MealC
         # пользователей. Итог сохранения показываем ниже через edit сообщения.
         await callback.answer()
 
+        # Метка переживает рестарт: если запись прошла, а ответ упал, повторное
+        # нажатие этой же карточки save_meal_to_db отличит от новой еды в том же слоте.
+        save_marks = {"preview_message_id": card_id, "save_attempted": bool(user_state.data.get("save_attempted"))}
+        user_state.data["save_attempted"] = True
+        state_manager.set_state(user_id, user_state)
+
         # Multi-meal path (from multi_food router type — issue #53)
         if user_state.data.get("multi_meals"):
             from helpers.db_save import save_meal_to_db
@@ -2174,6 +2292,7 @@ async def handle_meal_confirmation(callback: CallbackQuery, callback_data: MealC
                     "meal_items": m["meal_items"],
                     "meal_totals": m["meal_totals"],
                     "date": user_state.data.get("date"),
+                    **save_marks,
                 }
                 # to_thread: блокирующий save не должен морозить event-loop
                 meal_nutrition_log_id = await asyncio.to_thread(
@@ -2206,7 +2325,7 @@ async def handle_meal_confirmation(callback: CallbackQuery, callback_data: MealC
             await safe_edit_text(callback.message, confirm, parse_mode="HTML")
             if saved_count:
                 await _maybe_record_first_food(telegram_user_id, callback.message)
-            state_manager.clear_state(user_id)
+            _clear_if_current(user_state)
             return
 
         # Single-meal path (existing code — unchanged below this point)
@@ -2239,7 +2358,7 @@ async def handle_meal_confirmation(callback: CallbackQuery, callback_data: MealC
 
         # to_thread: блокирующий save не должен морозить event-loop (коллбэк уже отвечен)
         nutrition_log_id = await asyncio.to_thread(
-            save_meal_to_db, user_state.data, meal_name, user_id=telegram_user_id
+            save_meal_to_db, {**user_state.data, **save_marks}, meal_name, user_id=telegram_user_id
         )
         if nutrition_log_id is not None:
             logger.info("[AFTER SAVE] save_meal_to_db returned id=%s", nutrition_log_id)
@@ -2337,7 +2456,7 @@ async def handle_meal_confirmation(callback: CallbackQuery, callback_data: MealC
         )
 
     # Очищаем состояние
-    state_manager.clear_state(user_id)
+    _clear_if_current(user_state)
 
 
 @router.callback_query(WeightConfirmationCallback.filter())
@@ -2348,7 +2467,8 @@ async def handle_weight_confirmation(callback: CallbackQuery, callback_data: Wei
     user_state = state_manager.get_state(user_id)
     logger = logging.getLogger(__name__)
 
-    if not user_state or "weights" not in user_state.data:
+    weights = _take_card(user_state, "weight_cards", "weights", callback.message.message_id)
+    if weights is None:
         await callback.answer("⚠️ Данные устарели", show_alert=True)
         await callback.message.delete()
         return
@@ -2358,8 +2478,6 @@ async def handle_weight_confirmation(callback: CallbackQuery, callback_data: Wei
         from helpers.db_save import save_weight_to_db
 
         telegram_user_id = int(callback.from_user.id)
-
-        weights = user_state.data["weights"]
 
         saved_count = 0
         for wd in weights:
@@ -2383,8 +2501,6 @@ async def handle_weight_confirmation(callback: CallbackQuery, callback_data: Wei
             parse_mode="HTML",
         )
 
-    state_manager.clear_state(user_id)
-
 
 @router.callback_query(SupplementConfirmationCallback.filter())
 async def handle_supplement_confirmation(callback: CallbackQuery, callback_data: SupplementConfirmationCallback):
@@ -2394,7 +2510,8 @@ async def handle_supplement_confirmation(callback: CallbackQuery, callback_data:
     user_state = state_manager.get_state(user_id)
     logger = logging.getLogger(__name__)
 
-    if not user_state or "supplements" not in user_state.data:
+    items = _take_card(user_state, "supplement_cards", "supplements", callback.message.message_id)
+    if items is None:
         await callback.answer("⚠️ Данные устарели", show_alert=True)
         await callback.message.delete()
         return
@@ -2403,7 +2520,6 @@ async def handle_supplement_confirmation(callback: CallbackQuery, callback_data:
         from core.health.supplements import save_supplements
 
         telegram_user_id = int(callback.from_user.id)
-        items = user_state.data["supplements"]
         saved = save_supplements(items, user_id=telegram_user_id)
         status_text = "✅ <b>Записано как приём!</b>" if saved else "⚠️ Ошибка записи"
         await callback.answer("✅ Записано" if saved else "⚠️ Ошибка", show_alert=False)
@@ -2420,5 +2536,3 @@ async def handle_supplement_confirmation(callback: CallbackQuery, callback_data:
             callback.message.text.replace("Записать как приём сейчас?", "❌ <b>Не записано</b>"),
             parse_mode="HTML",
         )
-
-    state_manager.clear_state(user_id)

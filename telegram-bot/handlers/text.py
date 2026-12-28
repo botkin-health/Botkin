@@ -526,6 +526,45 @@ def extract_meal_name(text: str, meal_time: str = None, user_tz=None) -> str:
 _FUTURE_DATE_WINDOW = timedelta(days=30)
 
 
+def _resolve_year(day: int, month: int, tz) -> datetime:
+    """Год для даты без года: последняя такая дата не дальше окна в будущее.
+
+    Считать надо и от следующего года: 28 декабря «2 января» — это через пять
+    дней, а не почти год назад. ValueError — если такой даты нет (31.02).
+    """
+    now = datetime.now(tz)
+    latest = now + _FUTURE_DATE_WINDOW
+    error = None
+    for year in (now.year + 1, now.year, now.year - 1):
+        try:
+            candidate = datetime(year, month, day, tzinfo=tz)
+        except ValueError as e:  # 29.02 есть не в каждом году
+            error = e
+            continue
+        if candidate <= latest:
+            return candidate
+    raise error or ValueError("нет подходящего года")
+
+
+# «1/2 банана», «3/4 пачки» — порция, а не 1 февраля. Узко: только ходовые дроби через
+# «/» без ведущих нулей и слово сразу за ними. Датой остаётся всё, после чего идёт
+# слот («1/2 обед», но не «1/2 обеда»), глагол, предлог, время суток или замер.
+_PORTION_FRACTION_RE = re.compile(r"^(?:1/[234]|2/3|3/4)\s+(?=[a-zа-яё])", re.IGNORECASE)
+_DATE_CONTEXT_RE = re.compile(
+    r"^(?:завтрак|обед|ужин|перекус|полдник|бранч|ланч|утро|утром|дн[её]м|день|вечер|вечером|ночь|ночью|"
+    r"в|во|на|с|со|за|до|после|перед|был[аио]?|я|мы|"
+    r"(?:по|съ?)?ел[аи]?|(?:вы)?пил[аи]?|принял[аи]?|"
+    r"позавтракал[аи]?|пообедал[аи]?|поужинал[аи]?|перекусил[аи]?|"
+    r"давление|ад|пульс|вес|сахар|глюкоза|тренировка|сон)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_portion_fraction(text: str) -> bool:
+    m = _PORTION_FRACTION_RE.match(text)
+    return bool(m) and not _DATE_CONTEXT_RE.match(text[m.end() :])
+
+
 def extract_date_from_text(text: str, user_tz=None) -> tuple[str, str]:
     """
     Извлекает дату "вчера" из начала текста.
@@ -579,16 +618,10 @@ def extract_date_from_text(text: str, user_tz=None) -> tuple[str, str]:
     # 2. Проверка даты в формате ДД.ММ или ДД/ММ (например "29.01", "29/01")
     # Ищем в начале строки
     date_match = re.match(r"^(\d{1,2})[./](\d{1,2})\s*", text_lower)
-    if date_match:
+    if date_match and not _is_portion_fraction(text_lower):
         day, month = int(date_match.group(1)), int(date_match.group(2))
         try:
-            # Предполагаем текущий год. Если месяц больше текущего - значит прошлый год?
-            # Нет, просто текущий год для простоты, или умная логика
-            current_year = datetime.now(_tz).year
-            # Если дата в будущем (например, сегодня 01.02, а ввели 29.01) - это ок
-            target_date = datetime(current_year, month, day, tzinfo=_tz)
-            if target_date > datetime.now(_tz) + _FUTURE_DATE_WINDOW:
-                target_date = datetime(current_year - 1, month, day, tzinfo=_tz)
+            target_date = _resolve_year(day, month, _tz)
 
             date_str = target_date.strftime("%Y-%m-%d")
             clean_text = text[date_match.end() :].strip()
@@ -631,10 +664,7 @@ def extract_date_from_text(text: str, user_tz=None) -> tuple[str, str]:
 
         if month > 0:
             try:
-                current_year = datetime.now(_tz).year
-                target_date = datetime(current_year, month, day, tzinfo=_tz)
-                if target_date > datetime.now(_tz) + _FUTURE_DATE_WINDOW:
-                    target_date = datetime(current_year - 1, month, day, tzinfo=_tz)
+                target_date = _resolve_year(day, month, _tz)
 
                 date_str = target_date.strftime("%Y-%m-%d")
                 # Убираем всё до конца даты (включая само упоминание даты)
@@ -998,9 +1028,15 @@ async def handle_text_message(message: Message, user_id: int, state: FSMContext,
         "в прошлый раз",
         "тогда",
     )
-    _lower_text = text.lower()
+    # Дату замера берём одинаково в диалоге и вне его: в диалоге текст целиком уходит
+    # агенту, и «вчера в 08:00 150/95» ложилось на сегодня, затирая сегодняшний замер.
+    bp_text, bp_date = text, custom_date
+    if in_dialog and not _is_clearly_conversational(text) and not _looks_like_short_value(text):
+        bp_date, bp_text = extract_date_from_text(text, user_tz=user_tz)
+
+    _lower_text = bp_text.lower()
     _is_bp_question = any(m in _lower_text for m in _BP_QUESTION_MARKERS)
-    _is_bp_range = bool(_BP_RANGE_RE.search(text))
+    _is_bp_range = bool(_BP_RANGE_RE.search(bp_text))
     _is_bp_past = any(m in _lower_text for m in _BP_PAST_MARKERS)
     # 🐛 FIX 06.09.2026: вопрос БОЛЬШЕ НЕ отменяет сохранение целиком (fix
     # 04.09.2026 от этого отказался), НО регэксп по-прежнему не может отличить
@@ -1019,7 +1055,7 @@ async def handle_text_message(message: Message, user_id: int, state: FSMContext,
         )
         bp_match = None
     else:
-        bp_match = _BP_RE.search(text)
+        bp_match = _BP_RE.search(bp_text)
     # router_result уже задан (#514) → не перехватываем АД, отдаём агенту.
     if bp_match and router_result is None:
         sys_v = int(bp_match.group(1))
@@ -1029,16 +1065,16 @@ async def handle_text_message(message: Message, user_id: int, state: FSMContext,
         # «42/12» или что-то ещё). Систолика >= диастолики обязательно.
         if (70 <= sys_v <= 250) and (40 <= dia_v <= 150) and (sys_v > dia_v):
             # Опциональное время «15:07» в тексте; дата — из «вчера/ДД.ММ»
-            # (custom_date), иначе сегодня. Раньше дата терялась: «вчера 150/95»
+            # (bp_date), иначе сегодня. Раньше дата терялась: «вчера 150/95»
             # ложился на сегодня.
             from helpers.db_save import user_measured_at
 
             hh = mm = None
-            time_match = _TIME_RE.search(text)
+            time_match = _TIME_RE.search(bp_text)
             if time_match:
                 hh, mm = int(time_match.group(1)), int(time_match.group(2))
             has_time = hh is not None and 0 <= hh <= 23 and 0 <= mm <= 59
-            measured_at = user_measured_at(int(user_id), custom_date, hh, mm) if (has_time or custom_date) else None
+            measured_at = user_measured_at(int(user_id), bp_date, hh, mm) if (has_time or bp_date) else None
 
             if pulse_v is not None and not (30 <= pulse_v <= 220):
                 pulse_v = None  # неправдоподобный пульс — отбрасываем но BP сохраняем
@@ -1057,7 +1093,7 @@ async def handle_text_message(message: Message, user_id: int, state: FSMContext,
             if saved:
                 pulse_part = f" пульс {pulse_v}" if pulse_v else ""
                 time_part = f" в {measured_at.strftime('%H:%M')}" if has_time else ""
-                date_part = f" за {measured_at.strftime('%d.%m')}" if custom_date else ""
+                date_part = f" за {measured_at.strftime('%d.%m')}" if bp_date else ""
                 e2e_prefix = "🧪 [E2E] " if is_e2e else ""
                 confirmation_html = (
                     f"{e2e_prefix}🩺 <b>АД:</b> {sys_v}/{dia_v}{pulse_part}{date_part}{time_part}\n✅ Записано"
@@ -1563,7 +1599,8 @@ async def handle_text_message(message: Message, user_id: int, state: FSMContext,
                 except (ValueError, IndexError):
                     hh = mm = None
             has_time = hh is not None and 0 <= hh <= 23 and 0 <= mm <= 59
-            measured_at = user_measured_at(int(user_id), custom_date, hh, mm) if (has_time or custom_date) else None
+            bp_date = bp_date or custom_date  # custom_date здесь может быть датой от роутера
+            measured_at = user_measured_at(int(user_id), bp_date, hh, mm) if (has_time or bp_date) else None
 
             saved = save_bp_to_db(
                 systolic=sys_v,
@@ -1576,7 +1613,7 @@ async def handle_text_message(message: Message, user_id: int, state: FSMContext,
             )
             pulse_part = f" пульс {pulse_v}" if pulse_v else ""
             time_part = f" в {measured_at.strftime('%H:%M')}" if has_time else ""
-            date_part = f" за {measured_at.strftime('%d.%m')}" if custom_date else ""
+            date_part = f" за {measured_at.strftime('%d.%m')}" if bp_date else ""
             e2e_prefix = "🧪 [E2E] " if is_e2e else ""
             status = "✅ Записано" if saved else "⚠️ Ошибка записи"
             confirmation_html = f"{e2e_prefix}🩺 <b>АД:</b> {sys_v}/{dia_v}{pulse_part}{date_part}{time_part}\n{status}"
@@ -1781,8 +1818,12 @@ async def handle_text_message(message: Message, user_id: int, state: FSMContext,
                 text="❌ Отмена",
                 callback_data=MealConfirmationCallback(action="cancel", meal_type="regular").pack(),
             )
-            await processing_msg.edit_text(response, parse_mode="HTML", reply_markup=builder.as_markup())
+            sent_msg = await processing_msg.edit_text(response, parse_mode="HTML", reply_markup=builder.as_markup())
             await record_food_card_shown(int(user_id), "text")
+            preview_message_id = getattr(sent_msg, "message_id", None)
+            if preview_message_id is not None:
+                new_state.data = {**new_state.data, "preview_message_id": preview_message_id}
+                state_manager.set_state(user_id, new_state)
             return
 
         else:
