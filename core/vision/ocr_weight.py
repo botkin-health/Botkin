@@ -2,6 +2,7 @@ import logging
 import base64
 import json
 import os
+from datetime import date
 from pathlib import Path
 from typing import Optional, Dict, Any
 
@@ -147,7 +148,8 @@ def _get_prompt():
     return (
         "This is an OCR task for identifying body composition metrics from health apps (Zepp Life, Mi Fit, Apple Health). "
         "Extract: weight (kg), bmi, body_fat (%), muscle (kg or %), water (%), visceral_fat (index), bone_mass (kg), protein (%). "
-        "Also extract the measurement DATE and TIME if visible (e.g. '27 February 10:16') and format it STRICTLY as 'YYYY-MM-DD HH:MM' (assume year 2026 if not specified). "
+        "Also extract the measurement DATE and TIME if visible (e.g. '27 February 10:16') and format it STRICTLY as 'YYYY-MM-DD HH:MM'. "
+        f"Today is {date.today().isoformat()}; a date without a year is the most recent past one. "
         "CRITICAL RULE: Distinguish 'Body Fat' (usually 15-40%) from 'Visceral Fat' (usually integer 1-20). "
         "If you see a value like '14' labeled 'Visceral Fat', put it in 'visceral_fat', NOT 'body_fat'. "
         'Return JSON: {"is_body_metrics": true, "weight": 80.4, "body_fat": 28.5, "visceral_fat": 14, "date": "2026-02-27 10:16", ...}. '

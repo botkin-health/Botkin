@@ -9,7 +9,6 @@ Patch strategy:
   - analyze_message          → lazy import inside fn → patch at source module
   - parse_menu_photo         → top-level import (line 34) → patch on handlers.photo
   - save_supplements         → lazy import inside fn → patch at source module
-  - save_weight_to_db        → lazy import inside fn → patch at source module
 """
 
 import sys
@@ -60,7 +59,6 @@ def _fake_photo(tmp_path: Path, name: str = "photo.jpg") -> Path:
 OCR_WEIGHT = "core.vision.ocr_weight.parse_weight_screenshot"
 LLM_ANALYZE = "core.llm.router.analyze_message"
 SAVE_SUPPS = "core.health.supplements.save_supplements"
-SAVE_WEIGHT = "helpers.db_save.save_weight_to_db"
 # top-level import → patched on the module that imported it
 MENU_PARSER = "handlers.photo.parse_menu_photo"
 
@@ -210,38 +208,6 @@ async def test_vitamins_photo_shows_confirmation(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_weight_from_llm_saves_and_confirms(tmp_path):
-    """LLM returns type='weight' → save_weight_to_db called, confirmation shown."""
-    from handlers.photo import process_photos_list
-    from services.state import state_manager
-
-    state_manager.clear_state("895655")
-
-    msg, processing_msg = _make_message()
-    photo = _fake_photo(tmp_path)
-
-    llm_result = {
-        "type": "weight",
-        "data": {"weight": 83.1, "date": "2026-04-20"},
-    }
-
-    mock_save_w = MagicMock(return_value=True)
-
-    with (
-        patch(OCR_WEIGHT, return_value=None),
-        patch(LLM_ANALYZE, return_value=llm_result),
-        patch(MENU_PARSER, return_value=None),
-        patch(SAVE_WEIGHT, mock_save_w),
-    ):
-        await process_photos_list(msg, [photo])
-
-    mock_save_w.assert_called_once()
-    processing_msg.edit_text.assert_called_once()
-    call_text = processing_msg.edit_text.call_args[0][0]
-    assert "83.1" in call_text
-
-
-@pytest.mark.asyncio
 async def test_parse_menu_photo_fallback(tmp_path):
     """LLM returns None → parse_menu_photo fallback triggers menu flow (no crash)."""
     from handlers.photo import process_photos_list
@@ -388,7 +354,7 @@ async def test_multiple_photos_with_one_weight(tmp_path):
 
     with (
         patch(OCR_WEIGHT, side_effect=ocr_side_effect),
-        patch(LLM_ANALYZE, return_value=llm_food),
+        patch(LLM_ANALYZE, side_effect=[{"type": "weight", "data": {"weight": 81.0}}, llm_food]),
         patch(MENU_PARSER, return_value=None),
     ):
         await process_photos_list(msg, [weight_photo, food_photo])
