@@ -275,13 +275,13 @@ input.editable:focus{border-color:var(--b);outline:none;background:var(--bg2)}
   <h2>📈 Рост <span class="badge" id="growth-badge">…</span></h2>
   <div class="muted" style="margin-bottom:8px">Без владельца. Активный — написал боту, спросил ИИ, записал еду или добавки. Данные с часов не считаются.</div>
   <div class="kpi-row" id="growth-funnel"></div>
-  <div id="growth-weeks" style="display:flex;gap:6px;align-items:flex-end;height:130px;margin:14px 0"></div>
+  <div id="growth-weeks" style="display:flex;overflow-x:auto;gap:6px;align-items:flex-end;height:130px;margin:14px 0"></div>
   <details>
     <summary class="muted">✉️ Кому написать <span id="growth-stalled-count"></span></summary>
-    <table style="font-size:12px; margin-top:8px">
+    <div style="overflow-x:auto"><table style="font-size:12px; margin-top:8px">
       <thead><tr><th>Имя</th><th>Где остановился</th><th>Пришёл</th><th>Последнее действие</th></tr></thead>
       <tbody id="growth-stalled"></tbody>
-    </table>
+    </table></div>
   </details>
 </section>
 
@@ -593,7 +593,7 @@ async function loadGrowth(){
     const steps=[['Начали анкету',f.started,''],['Закончили',f.quiz_completed,pct(f.quiz_completed,f.started)],['Спросили ИИ',f.asked_agent,pct(f.asked_agent,f.started)],['Записали еду',f.logged_food,pct(f.logged_food,f.started)],['Вернулись на 2-й неделе',num(f.returned_week2)+' из '+num(f.matured),pct(f.returned_week2,f.matured)]];
     $('growth-funnel').innerHTML=steps.map(([l,v,p])=>`<div class="kpi"><div class="l">${esc(l)}</div><div class="v">${esc(v)}<span class="muted" style="font-size:12px">${esc(p)}</span></div></div>`).join('');
     const top=Math.max(1,...d.weeks.map(w=>num(w.any)));
-    $('growth-weeks').innerHTML=d.weeks.map(w=>`<div style="flex:1;text-align:center;font-size:11px" title="еда ${num(w.food)}, ИИ ${num(w.agent)}, добавки ${num(w.supplements)}">${num(w.any)}<div style="height:${Math.round(80*num(w.any)/top)}px;background:var(--b);opacity:${w.partial?0.4:1};border-radius:4px 4px 0 0"></div><span class="muted">${esc(w.week.slice(8,10)+'.'+w.week.slice(5,7))}</span></div>`).join('');
+    $('growth-weeks').innerHTML=d.weeks.map(w=>`<div style="flex:1 0 30px;text-align:center;font-size:11px" title="еда ${num(w.food)}, ИИ ${num(w.agent)}, добавки ${num(w.supplements)}">${num(w.any)}<div style="height:${Math.round(80*num(w.any)/top)}px;background:var(--b);opacity:${w.partial?0.4:1};border-radius:4px 4px 0 0"></div><span class="muted">${esc(w.week.slice(8,10)+'.'+w.week.slice(5,7))}</span></div>`).join('');
     $('growth-stalled-count').textContent='('+d.stalled.length+')';
     $('growth-stalled').innerHTML=d.stalled.map(r=>`<tr><td>${esc(r.name)}</td><td>${esc(r.stage)}</td><td>${esc(r.started)}</td><td>${esc(r.last_action||'—')}</td></tr>`).join('');
   } catch(e){ $('growth-badge').textContent='ошибка'; }
