@@ -117,7 +117,7 @@ def test_few_records(person):
     assert "Записей еды нет" in weekly.build_week(UID, _at()).text
     person.eats(0)
     week = weekly.build_week(UID, _at())
-    assert not week.enough and "нужны хотя бы 3 дня" in week.text
+    assert not week.enough and "За этот день:" in week.text and "нужны хотя бы 3 дня" in week.text
 
 
 def test_period_across_months():
