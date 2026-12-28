@@ -177,7 +177,7 @@ async def test_example_changes_no_answers(test_db):
     _user(test_db, step="goal")
     send, _ = await _press(test_db, "example")
     text = send.call_args.args[1]
-    assert "Пример" in text and "вымышлен" in text
+    assert "Это был пример" in text and "ничего не записано" in text
     assert _buttons(send.call_args.kwargs["reply_markup"]) == {"Начать": OnboardingCallback(action="start").pack()}
     assert test_db.get(User, UID).onboarding_step == "goal"
     assert test_db.query(NutritionLog).filter_by(user_id=UID).count() == 0

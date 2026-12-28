@@ -54,7 +54,7 @@
 2. Создаёт `Bot` и `Dispatcher` (aiogram 3).
 3. Регистрирует middleware (`auth`, `idempotency`, `media_group`, `typing_indicator`).
 4. Регистрирует ~15 handler-роутеров (`commands`, `text`, `photo`, `voice`, `callbacks`, `doc_upload`, `connect_cgm`, `connect_claude`, `verified_products`, `feedback`, `food_audit`, `persona_cmd`, `plan_close`, `apple_health_connect`, `setup`, `sync_cmd`).
-5. Регистрирует Telegram **webhook** (`POST /telegram/webhook`, обрабатывается через `webhook/telegram_router.py` на том же FastAPI app) — не polling. Polling остаётся только на дев-стенде через `BOTKIN_FORCE_POLLING=1` (нет публичного TLS-эндпойнта).
+5. Регистрирует Telegram **webhook** (`POST /telegram/webhook`, обрабатывается через `webhook/telegram_router.py` на том же FastAPI app) — не polling. Polling остаётся только на дев-стенде через `BOTKIN_FORCE_POLLING=1` (нет публичного TLS-эндпойнта). При polling (дев-стенд, своя установка) новичков к анкете ведёт `middlewares/polling_onboarding.py`; на стенде `/restart` начинает анкету заново.
 6. Запускает единый FastAPI app из `webhook/apple_health.py` (`start_webhook_server()`).
 7. Устанавливает Bot Commands в Telegram menu и Menu Button (WebApp кнопка «Дневник»).
 

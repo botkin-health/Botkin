@@ -41,7 +41,7 @@ def _remind(person, monkeypatch) -> int:
 
 async def test_example_then_quit_then_resume(newcomer, clock, monkeypatch):
     assert "Привет" in await newcomer.sends("/start")
-    assert "Пример" in await newcomer.taps("Показать пример")
+    assert "Это был пример" in await newcomer.taps("Показать пример")
     assert newcomer.rows("nutrition_log") == []
     assert "1 из 7" in await newcomer.taps("Начать")
     assert "2 из 7" in await newcomer.sends("🔻 Похудеть")

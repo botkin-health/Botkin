@@ -20,6 +20,7 @@ Public API:
 - start_wizard(payload) — alias for process_onboarding_message (back-compat)
 """
 
+import asyncio
 import html
 import logging
 import re
@@ -95,6 +96,10 @@ def _match_smoking(text: str) -> Optional[str]:
 # ─── Telegram helpers ─────────────────────────────────────────────────────
 
 
+SEND_ATTEMPTS = 3
+SEND_RETRY_DELAY = 1.0
+
+
 async def send_message(chat_id: int, text: str, reply_markup: Optional[dict] = None) -> None:
     """Send a message via Telegram Bot API."""
     bot_token = resolve_bot_token()
@@ -104,15 +109,28 @@ async def send_message(chat_id: int, text: str, reply_markup: Optional[dict] = N
     body = {"chat_id": chat_id, "text": text, "parse_mode": "HTML"}
     if reply_markup:
         body["reply_markup"] = reply_markup
+    # Без повтора один сетевой сбой обрывал анкету: ответ принят, а следующий вопрос не пришёл.
+    # Все попытки вместе короче 15 с — дольше Postgres не держит открытую транзакцию.
     async with httpx.AsyncClient() as client:
-        try:
-            await client.post(
-                f"https://api.telegram.org/bot{bot_token}/sendMessage",
-                json=body,
-                timeout=10.0,
-            )
-        except Exception as e:
-            logger.error(f"Failed to send message to {chat_id}: {e}")
+        for attempt in range(1, SEND_ATTEMPTS + 1):
+            try:
+                response = await client.post(
+                    f"https://api.telegram.org/bot{bot_token}/sendMessage",
+                    json=body,
+                    timeout=4.0,
+                )
+                if response.status_code == 200:
+                    return
+                problem = f"HTTP {response.status_code}: {response.text[:200]}"
+                retriable = response.status_code == 429 or response.status_code >= 500
+            except httpx.TransportError as e:
+                # У сетевых ошибок httpx текст часто пустой — пишем тип.
+                problem, retriable = type(e).__name__, True
+            logger.error(f"Failed to send message to {chat_id}, attempt {attempt}/{SEND_ATTEMPTS}: {problem}")
+            if not retriable:
+                return
+            if attempt < SEND_ATTEMPTS:
+                await asyncio.sleep(SEND_RETRY_DELAY)
 
 
 def _kb(rows: list[list[str]], one_time: bool = True) -> dict:
@@ -165,12 +183,14 @@ KB_START = {"inline_keyboard": [[{"text": "Начать", "callback_data": "onb:
 SAMPLE_CARD = "<i>Омлет, тост, кофе · около 350 ккал\nБелки 18 г · жиры 22 г · углеводы 20 г</i>"
 # Готовый текст: без вызова ИИ и без записи в дневник.
 EXAMPLE_TEXT = (
-    "<b>Пример.</b> Завтрак вымышленный, в дневник он не записан.\n\n"
-    "Человек прислал фото тарелки. В ответ пришла карточка:\n"
-    f"{SAMPLE_CARD}\n\n"
-    "Потом спросил: «Чего не хватает в этом завтраке?»\n"
-    "<i>Клетчатки: в омлете её нет, в тосте мало. Добавь овощи или ягоды, а тост возьми цельнозерновой.</i>\n\n"
-    "С твоей едой будет так же. Сначала семь коротких вопросов."
+    "Представь: ты завтракаешь и присылаешь мне фото тарелки. Я отвечаю:\n"
+    f"<blockquote>{SAMPLE_CARD}</blockquote>\n"
+    "Ты проверяешь карточку, нажимаешь «✅ Сохранить», и завтрак в дневнике.\n\n"
+    "Потом спрашиваешь: «Чего не хватает в моём завтраке?» Я отвечаю:\n"
+    "<blockquote><i>Клетчатки: в омлете её нет, в тосте мало. "
+    "Добавь овощи или ягоды, а тост возьми цельнозерновой.</i></blockquote>\n"
+    "Это был пример, в твой дневник ничего не записано. "
+    "Попробуем на твоей еде? Сначала семь коротких вопросов."
 )
 
 
