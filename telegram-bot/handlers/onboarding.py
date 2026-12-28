@@ -20,6 +20,7 @@ Public API:
 - start_wizard(payload) — alias for process_onboarding_message (back-compat)
 """
 
+import asyncio
 import html
 import logging
 import re
@@ -95,6 +96,10 @@ def _match_smoking(text: str) -> Optional[str]:
 # ─── Telegram helpers ─────────────────────────────────────────────────────
 
 
+SEND_ATTEMPTS = 3
+SEND_RETRY_DELAY = 1.0
+
+
 async def send_message(chat_id: int, text: str, reply_markup: Optional[dict] = None) -> None:
     """Send a message via Telegram Bot API."""
     bot_token = resolve_bot_token()
@@ -104,15 +109,28 @@ async def send_message(chat_id: int, text: str, reply_markup: Optional[dict] = N
     body = {"chat_id": chat_id, "text": text, "parse_mode": "HTML"}
     if reply_markup:
         body["reply_markup"] = reply_markup
+    # Без повтора один сетевой сбой обрывал анкету: ответ принят, а следующий вопрос не пришёл.
+    # Все попытки вместе короче 15 с — дольше Postgres не держит открытую транзакцию.
     async with httpx.AsyncClient() as client:
-        try:
-            await client.post(
-                f"https://api.telegram.org/bot{bot_token}/sendMessage",
-                json=body,
-                timeout=10.0,
-            )
-        except Exception as e:
-            logger.error(f"Failed to send message to {chat_id}: {e}")
+        for attempt in range(1, SEND_ATTEMPTS + 1):
+            try:
+                response = await client.post(
+                    f"https://api.telegram.org/bot{bot_token}/sendMessage",
+                    json=body,
+                    timeout=4.0,
+                )
+                if response.status_code == 200:
+                    return
+                problem = f"HTTP {response.status_code}: {response.text[:200]}"
+                retriable = response.status_code == 429 or response.status_code >= 500
+            except httpx.TransportError as e:
+                # У сетевых ошибок httpx текст часто пустой — пишем тип.
+                problem, retriable = type(e).__name__, True
+            logger.error(f"Failed to send message to {chat_id}, attempt {attempt}/{SEND_ATTEMPTS}: {problem}")
+            if not retriable:
+                return
+            if attempt < SEND_ATTEMPTS:
+                await asyncio.sleep(SEND_RETRY_DELAY)
 
 
 def _kb(rows: list[list[str]], one_time: bool = True) -> dict:
