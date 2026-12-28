@@ -6,6 +6,8 @@ import sys
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = REPO_ROOT / "scripts" / "onboard_family_user.py"
@@ -218,3 +220,47 @@ def test_cli_enroll_full_flow(monkeypatch, tmp_path):
     m_upload.assert_called_once()
     m_update.assert_called_once()
     m_welcome.assert_called_once()
+
+
+def _family_folder(tmp_path):
+    fam = tmp_path / "fam"
+    fam.mkdir()
+    (fam / "knowledge_base.json").write_text(json.dumps({"blood_tests": [], "diagnoses": ["X"]}))
+    (fam / "PROFILE.md").write_text("Test profile")
+    return fam
+
+
+PERSONA_ARGS = (
+    "--name=Test --full-name=Test --age=30 --birth-date=1995-01-01 --location=City "
+    "--cohort=family --cohort-relationship=test --bio-line=bio --pack=generic"
+).split()
+
+
+@pytest.mark.parametrize("command", ["--enroll", "--unenroll", "--refresh-kb", "--refresh-prompt"])
+@pytest.mark.parametrize("from_file", [False, True])
+def test_dry_run_touches_neither_network_nor_disk(monkeypatch, tmp_path, command, from_file):
+    """--dry-run: ни одного соединения и ни одного записанного файла (docs-ревью №4)."""
+    import socket
+
+    from scripts import onboard_family_user as cli
+
+    def _forbidden(*_a, **_kw):
+        raise AssertionError("--dry-run обратился к сети, процессу или диску")
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    monkeypatch.setenv("SERVER_PASSWORD", "dummy")
+    fam = _family_folder(tmp_path)
+    args = [command, "--tid", "999", "--family-folder", str(fam), *PERSONA_ARGS, "--send-welcome", "--dry-run"]
+    if from_file:
+        prompt = tmp_path / "prompt.md"
+        prompt.write_text("ready prompt")
+        args += ["--from-file", str(prompt)]
+
+    monkeypatch.setattr(socket, "socket", _forbidden)
+    monkeypatch.setattr(socket, "create_connection", _forbidden)
+    monkeypatch.setattr(subprocess, "run", _forbidden)
+    monkeypatch.setattr(subprocess, "Popen", _forbidden)
+    monkeypatch.setattr(Path, "write_text", _forbidden)
+    monkeypatch.setattr(Path, "mkdir", _forbidden)
+
+    assert cli.main(args) == 0

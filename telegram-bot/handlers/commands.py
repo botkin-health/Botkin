@@ -970,17 +970,35 @@ async def cmd_health_token(message: Message, user_id: int):
 
     /health_token        — показать/создать ключ
     /health_token rotate — перевыпустить (старый ключ перестаёт работать)
+    /health_token revoke — отозвать, новый ключ не выпускать
     """
     from database import SessionLocal
-    from database.crud import get_or_create_health_token, reset_health_token
+    from database.crud import get_or_create_health_token, reset_health_token, revoke_health_token
     from handlers.apple_health_connect import connect_intro_text, connect_keyboard_aiogram
 
     args = message.text.split()[1:] if message.text else []
-    do_reset = bool(args) and args[0].lower() in ("rotate", "reset")
+    action = args[0].lower() if args else "show"
+    if action not in ("show", "rotate", "reset", "revoke"):
+        await message.answer(
+            "Не знаю такой команды. Доступно:\n"
+            "/health_token — показать ключ\n"
+            "/health_token rotate — перевыпустить\n"
+            "/health_token revoke — отозвать"
+        )
+        return
 
     db = SessionLocal()
     try:
-        if do_reset:
+        if action == "revoke":
+            revoked = revoke_health_token(db, user_id)
+            await message.answer(
+                "🔒 Ключ отозван: данные с телефона по нему больше не принимаются.\n"
+                "Понадобится новый — отправь /health_token."
+                if revoked
+                else "Активного ключа нет, отзывать нечего. Выпустить: /health_token"
+            )
+            return
+        if action in ("rotate", "reset"):
             token = reset_health_token(db, user_id)
             prefix = "♻️ Ключ перевыпущен — старый больше не работает.\n\n"
         else:

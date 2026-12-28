@@ -24,9 +24,13 @@ on:
         type: boolean
         default: false
       user:
-        description: "Только этот telegram_id (пусто = все)"
+        description: "telegram_id одного пользователя"
         type: string
         default: ""
+      all_users:
+        description: "Все пользователи (тогда ID оставить пустым)"
+        type: boolean
+        default: false
 
 # Не запускать два прогона одного стенда одновременно; текущий не отменять.
 concurrency:
@@ -42,6 +46,13 @@ jobs:
     environment: prod # SSH-секреты там же, где у Sync prod → dev / Cleanup
     timeout-minutes: 15
     steps:
+      - name: Mask user ID
+        # Лог публичный, а runner печатает env каждого шага. Поэтому ID берём из
+        # файла события и маскируем до того, как он попадёт в env.
+        run: |
+          USER_ID=$(jq -r '.inputs.user // ""' "$GITHUB_EVENT_PATH")
+          if [ -n "$USER_ID" ]; then echo "::add-mask::$USER_ID"; fi
+
       - name: Setup SSH agent
         # Пин на commit SHA: action получает SSH-ключ с доступом к серверу —
         # мутабельный тег можно подменить при компрометации upstream.
@@ -62,6 +73,7 @@ jobs:
           TARGET: ${{ inputs.target }}
           APPLY: ${{ inputs.apply }}
           USER_ID: ${{ inputs.user }}
+          ALL_USERS: ${{ inputs.all_users }}
         run: |
           if [ "$TARGET" = "prod" ]; then
             CONTAINER="healthvault_bot"
@@ -70,11 +82,20 @@ jobs:
           fi
           FLAGS=""
           [ "$APPLY" = "true" ] && FLAGS="$FLAGS --apply"
-          # USER_ID из строкового input; берём только если непустой и числовой.
-          if printf '%s' "$USER_ID" | grep -qE '^[0-9]+$'; then
+          # Ошибка в ID не должна расширять охват: все пользователи — только флагом.
+          if [ "$ALL_USERS" = "true" ]; then
+            if [ -n "$USER_ID" ]; then
+              echo "❌ Укажи либо ID, либо «все пользователи», но не оба"; exit 1
+            fi
+            SCOPE="все пользователи"
+            FLAGS="$FLAGS --all"
+          elif [[ "$USER_ID" =~ ^[0-9]+$ ]]; then
+            SCOPE="один пользователь"
             FLAGS="$FLAGS --user $USER_ID"
+          else
+            echo "❌ Нужен числовой telegram_id или флаг «все пользователи»"; exit 1
           fi
-          echo "Стенд=$TARGET · контейнер=$CONTAINER · флаги=${FLAGS:-<нет, dry-run все юзеры>}"
+          echo "Стенд=$TARGET · контейнер=$CONTAINER · охват=$SCOPE · запись=$APPLY"
           # Скрипт уже внутри образа бота (деплой). DATABASE_URL и PYTHONPATH —
           # из окружения контейнера.
           ssh -o ConnectTimeout=10 -o ServerAliveInterval=30 -o ServerAliveCountMax=3 \

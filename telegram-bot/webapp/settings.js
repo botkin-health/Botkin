@@ -142,14 +142,27 @@ function showAutosavePill(ok, retrying = false) {
   if (ok) autosaveTimer = setTimeout(() => pill.classList.remove('show'), 1500);
 }
 
+// Изменённые, но ещё не сохранённые поля. Отправляем только их: полный settings
+// из давно открытого окна вернул бы на сервер чужие старые значения, в том числе
+// отозванное согласие на просмотр диалогов.
+const _unsaved = {};
+
 async function autosave(patch) {
   Object.assign(settings, patch);
+  Object.assign(_unsaved, patch);
   clearTimeout(_retryTimer);
-  const send = () => fetch(API, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: 'tma ' + tg.initData },
-    body: JSON.stringify(settings),
-  }).then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); });
+  const send = async () => {
+    const sent = {};
+    for (const key in _unsaved) sent[key] = JSON.stringify(_unsaved[key]);
+    const r = await fetch(API, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'tma ' + tg.initData },
+      body: JSON.stringify(_unsaved),
+    });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    // Поле, изменённое снова за время запроса, остаётся в очереди.
+    for (const key in sent) if (JSON.stringify(_unsaved[key]) === sent[key]) delete _unsaved[key];
+  };
   try {
     await send();
     showAutosavePill(true);
@@ -745,7 +758,7 @@ function _renderHealthConnectPanel(token) {
     <p>Только для <strong>Android</strong>. Использует тот же ключ что и Apple Health.</p>
     <ol>
       <li>Установи APK: <a href="https://github.com/mcnaveen/health-connect-webhook/releases/latest" target="_blank">health-connect-webhook (GitHub Releases)</a></li>
-      <li>В приложении укажи URL:<br><code>https://botkin.health/android_health_v1</code></li>
+      <li>В приложении укажи URL:<br><code>${location.origin}/android_health_v1</code></li>
       <li>Твой ключ: <code>${safeToken}</code><button class="copy-btn" data-action="copy" data-copy="${safeToken}">Скопировать</button></li>
       <li>Выдай разрешения Health Connect и нажми Sync.</li>
     </ol>
@@ -760,7 +773,7 @@ function selectAppleMethod(method, token, sourceId) {
     detail.innerHTML = `<ol>
       <li>Установи <strong>Health Auto Export</strong> (App Store, $24.99 разово)</li>
       <li>Add Automation → REST API:<br>
-        URL: <code>https://botkin.health/apple_health_v2</code><br>
+        URL: <code>${location.origin}/apple_health_v2</code><br>
         Header: <code>Authorization: Bearer ${safeToken}</code><button class="copy-btn" data-action="copy" data-copy="Bearer ${safeToken}">Скопировать</button></li>
       <li>Format: JSON · v2 · Aggregate ON · Group by Day · Range: Yesterday</li>
       <li>Выбери нужные метрики и сохрани.</li>

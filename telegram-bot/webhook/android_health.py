@@ -420,7 +420,7 @@ def _hc_aggregate_by_day(payload: HealthConnectPayload, user_tz) -> dict:
                 # встроен в ОС) — если итог всё равно аномален, обычно виноват сам
                 # источник (напр. Mi Fitness пишет и континуальный трекинг, и отдельные
                 # exercise-сессии). Не блокируем запись — только сигнализируем в логах.
-                logger.warning(f"HC_v1 anomalous steps={s['steps']} for {d} — check Health Connect source priority")
+                logger.warning(f"HC_v1 anomalous steps (>40000) for {d} — check Health Connect source priority")
 
         # distance_km
         if s["distance_m"] > 0:
