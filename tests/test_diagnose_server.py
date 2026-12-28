@@ -10,7 +10,7 @@ SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "util" / "diagnose
 SECRET = "postgresql://u:p4ssw0rd@postgres/db"
 
 # ssh выполняет присланный скрипт локально, docker exec — команду с окружением «контейнера».
-SSH = '#!/bin/bash\necho "$*" >> "$STUB_CALLS"\nwhile [ "$1" != bash ]; do shift; done\nexec "$@"\n'
+SSH = '#!/bin/bash\necho "$*" >> "$STUB_CALLS"\nwhile [ $# -gt 0 ] && [ "$1" != bash ]; do shift; done\nexec "$@"\n'
 DOCKER = """#!/bin/bash
 [ "$1" = exec ] || exit 0
 shift 2
