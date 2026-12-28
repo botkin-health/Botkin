@@ -6,8 +6,9 @@
 Все функции мульти-юзерные: принимают параметры, не делают I/O.
 Если данных не хватает — возвращают None / структуру с явным "missing".
 
-Публичный интерфейс — `calc_score2` и `calc_ascvd_lifetime` (возвращают dict,
-который читает dashboard_generator). Внутренние шаги вынесены в именованные
+Публичный интерфейс — `build_cv_risk_panels` (две панели для dashboard_generator)
+и сами калькуляторы `calc_score2` / `calc_ascvd_lifetime`. О лекарствах тексты не
+судят: назначать или отменять препарат — дело врача. Внутренние шаги вынесены в именованные
 `_*`-хелперы: каждый отвечает за один кусок расчёта и тестируем по отдельности.
 
 Источники:
@@ -115,17 +116,17 @@ def _score2_category(risk_pct: float, age: int) -> tuple[str, str]:
 def _score2_interpretation(risk_pct: float, category: str, cat_ru: str) -> str:
     text = f"10-летний риск инфаркта/инсульта = {risk_pct}%. Категория: {cat_ru}. "
     if category == "low":
-        return text + "Статины сейчас не показаны, продолжай образ жизни."
+        return text + "Продолжай здоровый образ жизни, результат обсуди с врачом на плановом приёме."
     if category == "moderate":
-        return text + "Если оптимизация образа жизни не снижает ApoB <0.9 / LDL <2.6 — обсудить статины."
-    return text + "Статины показаны. Обсудить с кардиологом."
+        return text + "Обсуди с врачом, как его снизить."
+    return text + "Обсуди результат с врачом (кардиологом) в ближайшее время."
 
 
 def calc_score2(
     *,
     age: int,
     sex: str,  # "male" | "female"
-    smoking: bool,  # активный курильщик
+    smoking: Optional[bool],  # активный курильщик; None — неизвестно, риск не считаем
     sbp_mmhg: float,  # систолическое давление
     tchol_mmolL: float,  # общий холестерин
     hdl_mmolL: float,  # ЛПВП
@@ -140,8 +141,10 @@ def calc_score2(
             "color": "g" | "y" | "o" | "r",
             "interpretation": str,
         }
-        или None если данных не хватает / возраст вне диапазона.
+        или None если данных не хватает (в том числе статуса курения) / возраст вне диапазона.
     """
+    if smoking is None:
+        return None
     if not all([age, sex, sbp_mmhg, tchol_mmolL, hdl_mmolL]):
         return None
     if not (40 <= age <= 69):
@@ -262,15 +265,15 @@ def _ascvd_interpretation(risk_pct: float, category: str, cat_ru: str) -> str:
         f"Категория: {cat_ru}. "
     )
     if category in ("low", "moderate"):
-        return text + "Профилактика (диета, спорт, оптимизация ApoB) даёт максимум пользы именно сейчас."
-    return text + "Раннее агрессивное вмешательство (статины + изменения образа жизни) сильно снижает этот риск."
+        return text + "Профилактика (питание, движение, контроль липидов) полезна уже сейчас. План обсуди с врачом."
+    return text + "Обсуди с врачом, как снизить этот риск."
 
 
 def calc_ascvd_lifetime(
     *,
     age: int,
     sex: str,
-    smoking: bool,
+    smoking: Optional[bool],
     sbp_mmhg: float,
     tchol_mmolL: float,
     hdl_mmolL: float,
@@ -289,7 +292,7 @@ def calc_ascvd_lifetime(
       - Курение
       - Диабет
     """
-    if not all([age, sex, sbp_mmhg, tchol_mmolL, hdl_mmolL]):
+    if smoking is None or not all([age, sex, sbp_mmhg, tchol_mmolL, hdl_mmolL]):
         return None
     if not (20 <= age <= 79):
         return None
@@ -333,3 +336,66 @@ def calc_ascvd_lifetime(
             "on_bp_meds": on_bp_meds,
         },
     }
+
+
+# ─────────────────────────────────────────────────────────────────────
+#  Панели дашборда
+# ─────────────────────────────────────────────────────────────────────
+
+
+def smoking_flag(status: Optional[str]) -> Optional[bool]:
+    """`users.smoking_status` → курит ли сейчас. None — статус не указан или незнаком.
+
+    «Изредка» (occasional) — тоже курит: модели делят на курящих сейчас и остальных.
+    """
+    if status in ("current", "occasional"):
+        return True
+    if status == "never" or (status or "").startswith("former"):
+        return False
+    return None
+
+
+def build_cv_risk_panels(
+    *,
+    age: Optional[int],
+    sex: Optional[str],
+    smoking_status: Optional[str],
+    sbp_mmhg: Optional[float],
+    tchol_mmolL: Optional[float],
+    hdl_mmolL: Optional[float],
+    diabetes: bool = False,
+) -> tuple[dict, dict]:
+    """(SCORE2, ASCVD) для дашборда: расчёт либо `available=False` с точной причиной."""
+    smoking = smoking_flag(smoking_status)
+    missing: list[str] = []
+    if not age:
+        missing.append("возраст")
+    if not sex:
+        missing.append("пол")
+    if smoking is None:
+        missing.append("статус курения (напиши боту: «не курю», «бросил» или «курю»)")
+    if sbp_mmhg is None:
+        missing.append("систолическое АД (внести замер или вести дневник давления)")
+    if not tchol_mmolL:
+        missing.append("общий холестерин")
+    if not hdl_mmolL:
+        missing.append("ЛПВП")
+    if missing:
+        reason = "Не хватает только: " + ", ".join(missing) + "."
+        return {"available": False, "no_data_reason": reason}, {"available": False, "no_data_reason": reason}
+
+    common = dict(age=age, sex=sex, smoking=smoking, sbp_mmhg=sbp_mmhg, tchol_mmolL=tchol_mmolL, hdl_mmolL=hdl_mmolL)
+    # Россия = high-risk регион ESC. TODO: настраивать по user.country
+    score2 = calc_score2(**common, region="high")
+    # TODO: on_bp_meds брать из user.medications когда поле появится
+    ascvd = calc_ascvd_lifetime(**common, diabetes=diabetes, on_bp_meds=False)
+
+    def _panel(result: Optional[dict], reason: str) -> dict:
+        if result:
+            return {"available": True, **result, "no_data_reason": None}
+        return {"available": False, "no_data_reason": reason}
+
+    return (
+        _panel(score2, f"Возраст {age} вне диапазона SCORE2 (40–69 лет)."),
+        _panel(ascvd, f"Возраст {age} вне диапазона расчёта (20–79 лет)."),
+    )

@@ -1,7 +1,8 @@
 import logging
 import os
 import math
-from typing import Dict, Optional, Any
+import re
+from typing import Any, Dict, Iterable, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -183,10 +184,46 @@ def calculate_targets(
     }
 
 
-def check_feasibility(remaining_calories: float, remaining_protein: float) -> Optional[str]:
+# Основы слов аллергена → группа продукта, который советуем.
+_ALLERGEN_STEMS: dict[str, tuple[str, ...]] = {
+    "shellfish": ("кревет", "краб", "ракообраз", "морепродукт", "shrimp", "prawn", "shellfish", "seafood"),
+    "fish": ("рыб", "треск", "тунец", "тунц", "лосос", "морепродукт", "fish", "cod", "tuna", "seafood"),
+    "milk": ("молок", "молоч", "лактоз", "казеин", "сыворот", "творог", "milk", "dairy", "lactose", "casein", "whey"),
+    "egg": ("яйц", "яич", "яиц", "egg"),
+    "poultry": ("куриц", "курин", "птиц", "грудк", "chicken", "poultry"),
+}
+_GENERIC_PROTEIN_ADVICE = "Выбирай нежирный источник белка, который тебе подходит с учётом аллергии."
+_NO_ALLERGY_RE = re.compile(r"^(?:нет|нету|no|none|-|—|отсутству\w*|отрица\w*|не (?:выявлен\w*|отмеча\w*|было))$")
+_ALLERGY_PART_RE = re.compile(r"[,;/+()\n]|\s(?:и|and)\s")
+
+
+def _safe_foods(foods: Iterable[tuple[str, str]], allergies: Optional[Iterable[str]]) -> list[str]:
+    """Продукты (название, группа) без аллергенов пользователя.
+
+    Аллергию, которую не узнали, не угадываем: список пуст — конкретных продуктов
+    не называем. Поллиноз сюда тоже попадает: лишняя осторожность дешевле реакции.
+    """
+    banned: set[str] = set()
+    for item in allergies or []:
+        for part in _ALLERGY_PART_RE.split(str(item).casefold().replace("ё", "е")):
+            part = part.strip(" .:")
+            if not part or _NO_ALLERGY_RE.match(part):
+                continue
+            groups = {g for g, stems in _ALLERGEN_STEMS.items() if any(s in part for s in stems)}
+            if not groups:
+                return []
+            banned |= groups
+    return [name for name, group in foods if group not in banned]
+
+
+def check_feasibility(
+    remaining_calories: float, remaining_protein: float, allergies: Optional[Iterable[str]] = None
+) -> Optional[str]:
     """
     Проверяет, реально ли набрать оставшийся белок в рамках оставшихся калорий.
     Возвращает предупреждение, если нереально.
+
+    allergies — аллергии из медпрофиля: такие продукты в совет не попадают.
     """
     if remaining_calories <= 0:
         if remaining_protein > 5:
@@ -199,18 +236,23 @@ def check_feasibility(remaining_calories: float, remaining_protein: float) -> Op
 
     if remaining_protein > max_protein_possible:
         diff = remaining_protein - max_protein_possible
+        foods = _safe_foods(
+            [("обезжиренный творог", "milk"), ("тунец", "fish"), ("протеин на воде", "milk")], allergies
+        )
+        advice = f"Рекомендую нежирный белок: {', '.join(foods)}." if foods else _GENERIC_PROTEIN_ADVICE
         return (
             f"⚠️ Цель по белку недостижима в рамках калорий.\n"
             f"Осталось {remaining_calories:.0f} ккал, это максимум {max_protein_possible} г белка (чистого).\n"
-            f"Не хватает {diff:.0f} г. Рекомендую обезжиренный творог, тунец или протеин на воде."
+            f"Не хватает {diff:.0f} г. {advice}"
         )
 
     # Если белок составляет очень большую часть оставшихся калорий (>70%)
     protein_ratio = (remaining_protein * 4) / remaining_calories
     if protein_ratio > 0.7:
-        return (
-            f"⚠️ Нужно наедать белок! Он займет {protein_ratio * 100:.0f}% оставшихся калорий.\n"
-            f"Выбирай самые нежирные источники: креветки, белок яйца, грудка, треска."
+        foods = _safe_foods(
+            [("креветки", "shellfish"), ("белок яйца", "egg"), ("грудка", "poultry"), ("треска", "fish")], allergies
         )
+        advice = f"Выбирай самые нежирные источники: {', '.join(foods)}." if foods else _GENERIC_PROTEIN_ADVICE
+        return f"⚠️ Нужно наедать белок! Он займет {protein_ratio * 100:.0f}% оставшихся калорий.\n{advice}"
 
     return None

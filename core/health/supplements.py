@@ -6,7 +6,7 @@ Supplement Service - PostgreSQL Version
 
 import html
 import logging
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from typing import List, Dict, Optional
 
 from core.infra.tz import get_user_tz  # noqa: E402
@@ -107,10 +107,14 @@ def supplement_canonical_from_display(meal_name: str) -> Optional[str]:
     return None
 
 
-def mirror_supplement_to_nutrition(db, user_id: int, target_date, current_time, supplement_name: str) -> None:
+def mirror_supplement_to_nutrition(
+    db, user_id: int, target_date, current_time, supplement_name: str, commit: bool = True
+) -> None:
     """If `supplement_name` matches a known nutritional supplement, create a
     paired nutrition_log entry with the SAME `current_time`, so the food
-    editor and supplements panel can find each other by (date, time, name)."""
+    editor and supplements panel can find each other by (date, time, name).
+
+    commit=False — в транзакции вызывающего: приём и его еда пишутся вместе."""
     canonical = _canonical_supplement_name(supplement_name)
     nutri = SUPPLEMENT_NUTRITION.get(canonical) if canonical else None
     if not nutri:
@@ -139,6 +143,7 @@ def mirror_supplement_to_nutrition(db, user_id: int, target_date, current_time, 
         meal_name=nutri["display"],
         items=[food_item],
         totals=totals,
+        commit=commit,
     )
 
 
@@ -194,6 +199,8 @@ def needs_legacy_migration(supplements: list) -> bool:
     """True if the supplements list is in an OLD STRUCTURAL format and needs migration.
 
     CRITICAL: this only triggers for FORMAT issues (missing doses, deprecated slots).
+    Длинная доза — не проблема формата: «500 мг через день» раньше обрезалась в базе до
+    «500 мг через» при простом просмотре расписания.
     It MUST NOT trigger because a user lacks specific supplements like K2 or Whey —
     those are personal choices, not format markers. Treating their absence as "legacy"
     wipes other users' settings with the owner's DEFAULT list (multi-user breaker).
@@ -204,15 +211,14 @@ def needs_legacy_migration(supplements: list) -> bool:
     if not supplements:
         return False
     slots = {(it.get("slot") or "") for it in supplements if isinstance(it, dict)}
-    has_long_dose = any(isinstance(it, dict) and it.get("dose") and len(it["dose"]) > 12 for it in supplements)
     no_dose = not any(isinstance(it, dict) and it.get("dose") for it in supplements)
     # post_workout slot deprecated — Whey moved to evening.
     has_deprecated_slot = "post_workout" in slots
-    return no_dose or has_long_dose or has_deprecated_slot
+    return no_dose or has_deprecated_slot
 
 
 def migrate_legacy_supplements(supplements: list) -> list:
-    """Fix structural issues (deprecated slots, long doses) without altering the user's supplement list."""
+    """Fix structural issues (deprecated slots) without altering the user's supplement list or doses."""
     migrated = []
     for item in supplements:
         if not isinstance(item, dict) or not item.get("name"):
@@ -220,10 +226,7 @@ def migrate_legacy_supplements(supplements: list) -> list:
         slot = item.get("slot", "morning_with")
         if slot == "post_workout":
             slot = "evening"
-        dose = item.get("dose")
-        if dose and len(dose) > 12:
-            dose = dose[:12].strip()
-        migrated.append({"name": item["name"], "slot": slot, "dose": dose})
+        migrated.append({**item, "slot": slot, "dose": item.get("dose")})
     return migrated
 
 
@@ -273,7 +276,7 @@ def save_supplements(items: List, user_id: int, date_str: Optional[str] = None) 
         date_str = datetime.now(user_tz).strftime("%Y-%m-%d")
 
     target_date = datetime.strptime(date_str, "%Y-%m-%d").date()
-    current_time = datetime.now(user_tz).time()
+    now = datetime.now(user_tz)
 
     db = SessionLocal()
     try:
@@ -282,7 +285,10 @@ def save_supplements(items: List, user_id: int, date_str: Optional[str] = None) 
         settings = get_user_settings(db, user_id)
         planned = (settings.supplements or []) if settings else []
 
-        for item in items:
+        for i, item in enumerate(items):
+            # Своё время у каждой строки: «Whey» и «протеин» в одном сообщении дают две
+            # записи еды с одним названием, а (дата, время, название) — уникальный ключ.
+            current_time = (now + timedelta(microseconds=i)).time()
             if isinstance(item, dict):
                 name = item.get("name", "")
                 # LLM-extracted dosage takes priority; fall back to user schedule
@@ -301,15 +307,20 @@ def save_supplements(items: List, user_id: int, date_str: Optional[str] = None) 
                 time=current_time,
                 supplement_name=name,
                 dosage=dosage,
+                commit=False,
             )
 
             # If this supplement has known nutritional value — also log it as food
             # so fiber/calories/protein are counted in the daily budget
             # (e.g. psyllium → fiber, whey → protein).
-            mirror_supplement_to_nutrition(db, user_id, target_date, current_time, name)
+            mirror_supplement_to_nutrition(db, user_id, target_date, current_time, name, commit=False)
 
+        # Всё сообщение — одна транзакция: ошибка на любой строке не оставляет
+        # половину записанной, и повтор после «Ошибка записи» не даёт дублей.
+        db.commit()
         return True
     except Exception as e:
+        db.rollback()
         logger.error(f"Error saving supplements: {e}")
         return False
     finally:
@@ -347,6 +358,29 @@ def get_today_supplements(user_id: int, date_str: Optional[str] = None) -> List[
         ]
     finally:
         db.close()
+
+
+# Приём с этого часа относим к вечерней дозе, раньше — к утренней.
+_EVENING_FROM_HOUR = 16
+
+
+def _strip_time_marker(name: str) -> str:
+    return (name or "").lower().replace(" (утро)", "").replace(" (вечер)", "").strip()
+
+
+def _time_marker(name: str) -> Optional[str]:
+    low = (name or "").lower()
+    if "(утро)" in low:
+        return "morning"
+    return "evening" if "(вечер)" in low else None
+
+
+def _log_period(log: Dict) -> Optional[str]:
+    """Время суток приёма; None — неизвестно (get_today_supplements отдаёт «00:00» без времени)."""
+    marker = _time_marker(log["name"])
+    if marker or log["time"] == "00:00":
+        return marker
+    return "evening" if int(log["time"][:2]) >= _EVENING_FROM_HOUR else "morning"
 
 
 class SupplementService:
@@ -430,6 +464,50 @@ class SupplementService:
                 result[label].append({"name": name, "dose": item.get("dose")})
         return result
 
+    def _is_same_supplement(self, req_name: str, taken_name: str) -> bool:
+        """Нестрогое совпадение плановой добавки и записи о приёме (без пометок времени)."""
+        req_base, taken_base = _strip_time_marker(req_name), _strip_time_marker(taken_name)
+        # Base name match
+        if taken_base in req_base or req_base in taken_base:
+            return True
+        # Synonym matching
+        taken_canonical = self.synonyms.get(taken_base, taken_base)
+        req_canonical = self.synonyms.get(req_base, req_base)
+        return taken_canonical == req_canonical or taken_canonical in req_base or req_canonical in taken_base
+
+    def _closed_doses(self, taken: List[Dict]) -> set:
+        """id() плановых доз, закрытых приёмами: один приём — одна доза добавки.
+
+        Добавка может стоять в плане утром и вечером — тогда нужны два приёма. Приём
+        идёт в дозу своего времени суток (пометка в названии, иначе часы записи), а
+        если такой нет или запись без времени — в первую открытую. Разные добавки
+        одна запись закрывает сразу («Витамин D3 + K2» — и D3, и K2).
+        """
+        groups: Dict[str, list] = {}
+        for label, items in self.schedule.items():
+            for item in items:
+                base = _strip_time_marker(item["name"])
+                key = normalize_supplement_name(self.synonyms.get(base, base))
+                default = "evening" if label == _SLOT_LABELS["evening"] else "morning"
+                groups.setdefault(key, []).append((_time_marker(item["name"]) or default, item))
+
+        closed: set = set()
+        for doses in groups.values():
+            open_doses = list(doses)
+            rest = []
+            for log in taken:
+                if not any(self._is_same_supplement(item["name"], log["name"]) for _, item in doses):
+                    continue
+                period = _log_period(log)
+                match = next((d for d in open_doses if d[0] == period), None)
+                if match is None:
+                    rest.append(log)
+                    continue
+                open_doses.remove(match)
+                closed.add(id(match[1]))
+            closed.update(id(item) for _, item in open_doses[: len(rest)])
+        return closed
+
     def get_detailed_schedule(self, for_date: Optional[str] = None) -> str:
         """
         Returns a formatted schedule string with checkboxes for taken items
@@ -440,37 +518,7 @@ class SupplementService:
             Formatted schedule with ✅/⬜ checkboxes
         """
         taken_today = get_today_supplements(user_id=self.user_id, date_str=for_date)
-        taken_names = {item["name"].lower() for item in taken_today}
-
-        def is_taken(req_name: str) -> bool:
-            """Check if requirement matches any taken item"""
-            req_lower = req_name.lower()
-            # Remove time markers for base comparison
-            req_base = req_lower.replace(" (утро)", "").replace(" (вечер)", "").strip()
-
-            for taken_name in taken_names:
-                taken_lower = taken_name.lower()
-                taken_base = taken_lower.replace(" (утро)", "").replace(" (вечер)", "").strip()
-
-                # Direct match (exact)
-                if taken_lower == req_lower or taken_base == req_base:
-                    return True
-
-                # Base name match (without time markers)
-                if taken_base in req_base or req_base in taken_base:
-                    return True
-
-                # Synonym matching
-                taken_canonical = self.synonyms.get(taken_base, taken_base)
-                req_canonical = self.synonyms.get(req_base, req_base)
-
-                if taken_canonical == req_canonical:
-                    return True
-
-                if taken_canonical in req_base or req_canonical in taken_base:
-                    return True
-
-            return False
+        taken_ids = self._closed_doses(taken_today)
 
         lines = ["💊 <b>Чек-лист витаминов на сегодня:</b>\n"]
 
@@ -489,7 +537,7 @@ class SupplementService:
             for item in items:
                 name = item["name"] if isinstance(item, dict) else item
                 dose = item.get("dose") if isinstance(item, dict) else None
-                status = "✅" if is_taken(name) else "⬜"
+                status = "✅" if id(item) in taken_ids else "⬜"
                 # Escape user-controlled name/dose — rendered into Telegram HTML parse mode.
                 safe_name = html.escape(str(name))
                 if dose:
@@ -554,8 +602,8 @@ class SupplementService:
 # биомаркеров (пока — креатин → креатинин; легко расширяется).
 
 
-def is_supplement_active(db, user_id: int, name_pattern: str, days: int = 7) -> dict:
-    """Активна ли добавка у пользователя в последние N дней.
+def is_supplement_active(db, user_id: int, name_pattern: str, days: int = 7, before: Optional[date] = None) -> dict:
+    """Принимал ли пользователь добавку в последние N дней перед датой.
 
     Args:
         db: SQLAlchemy session
@@ -566,6 +614,9 @@ def is_supplement_active(db, user_id: int, name_pattern: str, days: int = 7) -> 
             7 дней — разумный proxy для «принимает регулярно». Для креатина
             wash-out из организма ~10-14 дней, так что для лаб-артефакт-логики
             окно можно расширять.
+        before: считать только приёмы строго раньше этой даты (дата анализа: кровь
+            берут утром, приём в тот же день на неё не влияет). None — по сегодня
+            включительно.
 
     Returns:
         dict с ключами:
@@ -574,77 +625,49 @@ def is_supplement_active(db, user_id: int, name_pattern: str, days: int = 7) -> 
           doses_in_window (int): количество записей за окно
           dose_repr (str | None): последняя зафиксированная дозировка (для UI)
     """
-    from sqlalchemy import text
+    from database.models import SupplementLog
 
-    row = db.execute(
-        text(
-            """
-            SELECT date, dosage
-            FROM supplements_log
-            WHERE user_id = :uid
-              AND supplement_name ILIKE :pat
-              AND date >= CURRENT_DATE - (:days || ' days')::interval
-            ORDER BY date DESC, time DESC NULLS LAST
-            LIMIT 1
-            """
-        ),
-        {"uid": user_id, "pat": f"%{name_pattern}%", "days": days},
-    ).fetchone()
-
-    count = (
-        db.execute(
-            text(
-                """
-            SELECT COUNT(*)
-            FROM supplements_log
-            WHERE user_id = :uid
-              AND supplement_name ILIKE :pat
-              AND date >= CURRENT_DATE - (:days || ' days')::interval
-            """
-            ),
-            {"uid": user_id, "pat": f"%{name_pattern}%", "days": days},
-        ).scalar()
-        or 0
+    end = before or date.today() + timedelta(days=1)
+    start = (before or date.today()) - timedelta(days=days)
+    rows = (
+        db.query(SupplementLog.date, SupplementLog.dosage)
+        .filter(
+            SupplementLog.user_id == user_id,
+            SupplementLog.supplement_name.ilike(f"%{name_pattern}%"),
+            SupplementLog.date >= start,
+            SupplementLog.date < end,
+        )
+        .order_by(SupplementLog.date.desc(), SupplementLog.time.desc().nulls_last())
+        .all()
     )
-
-    if row is None:
+    if not rows:
         return {"active": False, "last_date": None, "doses_in_window": 0, "dose_repr": None}
-
-    last_date = row[0].isoformat() if row[0] else None
-    dose_repr = row[1] if row[1] else None
     return {
         "active": True,
-        "last_date": last_date,
-        "doses_in_window": int(count),
-        "dose_repr": dose_repr,
+        "last_date": rows[0].date.isoformat(),
+        "doses_in_window": len(rows),
+        "dose_repr": rows[0].dosage or None,
     }
 
 
 # Таблица известных биомаркер-артефактов от добавок/еды.
-# Каждый артефакт: какую subset из supplements_log искать, какие маркеры
-# искажает, и насколько (для будущей коррекции в формулах).
-#
-# Сейчас используется только для UI-предупреждений в PhenoAge (Panel 4).
-# В будущем можно подключить к корректировкам в формулах (Levine, Cockcroft,
-# CKD-EPI) — но это требует валидации, поэтому пока только визуальный warning.
+# Каждый артефакт: какую subset из supplements_log искать и какие маркеры он может
+# исказить. Только предупреждение в PhenoAge (Panel 4), без числовой поправки: раньше
+# креатинин умножался на 0.78, но источника у коэффициента не было, а сдвиг у людей
+# разный — «исправленный» биовозраст был выдуманной цифрой.
 LAB_ARTEFACTS = {
     "creatine": {
-        # Регулярный приём 5 г/день поднимает сывороточный креатинин на
-        # ~10-30% (среднее ~22%). Wash-out из мышц ~10-14 дней.
-        # Источники: Persky & Brazeau 2001 (Pharmacol Rev); Pritchard &
-        # Kalra 1998 (Lancet); ISSN position stand 2017.
+        # Креатин превращается в креатинин и может поднимать его в крови без
+        # изменения работы почек. Wash-out из мышц ~10-14 дней.
         "supplement_query": "креатин",
         "lookback_days": 14,
         "affects": {
             "creatinine": {
                 "direction": "up",
-                "magnitude_pct": 22,  # типичное завышение, эмпирически
-                "correction_factor": 0.78,  # creatinine_real ≈ creatinine_measured × 0.78
                 "explanation": (
-                    "Сывороточный креатинин завышен из-за приёма креатина "
-                    "({dose}). Истинная цифра приблизительно × 0.78 от "
-                    "измеренной. Чтобы получить чистый результат — отменить "
-                    "креатин минимум за 14 дней до сдачи."
+                    "До этого анализа в журнале есть приём креатина ({dose}, последний {last_date}). "
+                    "Креатин может повышать креатинин и без изменения работы почек. "
+                    "Влияет ли он здесь и нужна ли пересдача — обсуди с врачом."
                 ),
             },
         },
@@ -656,8 +679,12 @@ LAB_ARTEFACTS = {
 }
 
 
-def check_lab_artefacts_for_user(db, user_id: int) -> dict:
-    """Сводка активных биомаркер-артефактов у пользователя.
+def check_lab_artefacts_for_user(db, user_id: int, marker_dates: Dict[str, Optional[str]]) -> dict:
+    """Биомаркер-артефакты, возможные в конкретных анализах пользователя.
+
+    marker_dates: маркер → дата анализа (YYYY-MM-DD). Учитываются только приёмы до
+    этой даты: добавка, начатая сегодня, вчерашний анализ не объясняет. Маркер без
+    даты не помечаем.
 
     Returns:
         dict: ключи — имена артефактов из LAB_ARTEFACTS, значения — данные
@@ -676,12 +703,18 @@ def check_lab_artefacts_for_user(db, user_id: int) -> dict:
     """
     result = {}
     for art_name, art_cfg in LAB_ARTEFACTS.items():
-        status = is_supplement_active(
-            db,
-            user_id,
-            name_pattern=art_cfg["supplement_query"],
-            days=art_cfg["lookback_days"],
-        )
-        if status["active"]:
-            result[art_name] = {**status, "affects": art_cfg["affects"]}
+        for marker, effect in art_cfg["affects"].items():
+            try:
+                test_date = date.fromisoformat(str(marker_dates.get(marker) or "")[:10])
+            except ValueError:
+                continue
+            status = is_supplement_active(
+                db,
+                user_id,
+                name_pattern=art_cfg["supplement_query"],
+                days=art_cfg["lookback_days"],
+                before=test_date,
+            )
+            if status["active"]:
+                result.setdefault(art_name, {**status, "affects": {}})["affects"][marker] = effect
     return result

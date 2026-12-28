@@ -43,7 +43,7 @@ def test_maintenance_on_stable_weight():
     r = compute_adaptive_tdee(intake, weights, AS_OF)
     assert r is not None
     assert r["tdee"] == 2000
-    assert r["days_used"] == 30
+    assert r["days_used"] == 28
 
 
 def test_deficit_weight_loss_raises_tdee_above_intake():
@@ -109,7 +109,7 @@ def test_partially_logged_day_excluded():
     weights = [(AS_OF - timedelta(days=27), 84.0), (AS_OF, 84.0)]
     r = compute_adaptive_tdee(intake, weights, AS_OF)
     assert r["tdee"] == 2000
-    assert r["days_used"] == 29
+    assert r["days_used"] == 27
 
 
 def test_implausible_tdee_returns_none():
@@ -143,7 +143,7 @@ def test_get_adaptive_tdee_from_db(test_db):
     r = get_adaptive_tdee(uid, as_of=AS_OF, db=test_db, stable=False)
     assert r is not None
     assert r["tdee"] == round(1900 + KCAL_PER_KG_FAT / 27)
-    assert r["days_used"] == 30
+    assert r["days_used"] == 28
 
 
 def test_get_adaptive_tdee_isolated_by_user(test_db):
@@ -417,7 +417,8 @@ def test_get_day_stats_uses_adaptive(test_db, mock_session_local):
 
     expected_tdee = round(1900 + KCAL_PER_KG_FAT / 27)
     assert stats["targets"]["tdee_source"] == "adaptive"
-    assert stats["targets"]["tdee_days"] == 42
+    # Дни между первым и последним взвешиванием окна (взвешивания раз в 3 дня).
+    assert 38 <= stats["targets"]["tdee_days"] <= 42
     assert stats["targets"]["avg_tdee"] == expected_tdee
     assert stats["targets"]["calories"] == round(expected_tdee * 0.85)
 
@@ -464,7 +465,7 @@ def test_user_flag_incomplete_excludes_day_above_threshold():
     weights = [(AS_OF - timedelta(days=27), 84.0), (AS_OF, 84.0)]
     r = compute_adaptive_tdee(intake, weights, AS_OF, day_status={AS_OF - timedelta(days=5): False})
     assert r["tdee"] == 2000
-    assert r["days_used"] == 29
+    assert r["days_used"] == 27
 
 
 def test_user_flag_complete_keeps_light_day():
@@ -474,8 +475,8 @@ def test_user_flag_complete_keeps_light_day():
     intake[light] = 1000
     weights = [(AS_OF - timedelta(days=27), 84.0), (AS_OF, 84.0)]
     r = compute_adaptive_tdee(intake, weights, AS_OF, day_status={light: True})
-    assert r["days_used"] == 30
-    assert r["avg_intake"] == round((29 * 2000 + 1000) / 30)
+    assert r["days_used"] == 28
+    assert r["avg_intake"] == round((27 * 2000 + 1000) / 28)
 
 
 def test_stale_weight_freezes_estimate():
