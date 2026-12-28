@@ -165,7 +165,7 @@ core/
 │   ├── caloric_budget.py    ← расчёт дневного бюджета с учётом Garmin за 14д
 │   ├── nutrition_targets.py ← БЖУ-цели через калькулятор Миффлина
 │   ├── supplements.py       ← DEFAULT_SUPPLEMENTS константа
-│   ├── weekly_nutrition.py  ← weekly digest для команды /week
+│   ├── weekly_nutrition.py  ← итог недели: /week и воскресное сообщение
 │   ├── kb_schema.py         ← единый реестр алиасов биомаркеров + конверсия единиц (read-time канонизация)
 │   ├── phenoage.py          ← расчёт биологического возраста (PhenoAge) по биомаркерам
 │   ├── biomarkers.py        ← агрегация биомаркеров из Postgres blood_tests

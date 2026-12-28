@@ -727,6 +727,11 @@ def _build_payload(db: Session, user_id: int) -> dict:
     target_date = target_date_val.isoformat() if target_date_val else None
     days_to_target = (target_date_val - today).days if target_date_val else None
 
+    # Цель белка — та же, что в /day и мини-приложении.
+    from core.health.caloric_budget import get_daily_budget
+
+    prot_target = (get_daily_budget(user_id).get("macros") or {}).get("protein") or 80
+
     total_days = (today - start).days + 1
     dates = [(start + timedelta(days=i)).isoformat() for i in range(total_days)]
 
@@ -1105,9 +1110,7 @@ def _build_payload(db: Session, user_id: int) -> dict:
         "alco_days_n": len(alco_days),
         "supp_days_n": len(supp_days),
         "kcal_days_n": len(kcal),
-        "prot_target": {"bariatric": 140, "cardiac": 100, "female-cycle": 75, "generic": 80}.get(
-            user.pack_name or "generic", 80
-        ),  # g/day, pack-specific
+        "prot_target": prot_target,
         "prot_avg_7d": round(sum(v for _, v in sorted(prot.items())[-7:]) / min(7, max(len(prot), 1))) if prot else 0,
     }
 
@@ -2218,14 +2221,12 @@ def _build_payload(db: Session, user_id: int) -> dict:
     # Tier 0 — warnings (shown before any positive achievements)
     _ach_warn: list[tuple] = []
 
-    # Protein: 7-day average vs target (~140g = lean_mass * 2.5)
+    # Protein: 7-day average vs target
     if prot:
         _recent_prot = [v for k, v in sorted(prot.items())[-7:]]
         _prot_avg_7d = round(sum(_recent_prot) / len(_recent_prot)) if _recent_prot else 0
-        _prot_target = {"bariatric": 140, "cardiac": 100, "female-cycle": 75, "generic": 80}.get(
-            user.pack_name or "generic", 80
-        )  # pack-specific
-        if _prot_avg_7d < round(_prot_target * 0.85):  # <119g — consistently below target
+        _prot_target = prot_target
+        if _prot_avg_7d < round(_prot_target * 0.85):  # consistently below target
             _ach_warn.append(
                 (
                     "⚠️",

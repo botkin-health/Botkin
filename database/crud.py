@@ -576,6 +576,7 @@ def get_activity_logs_by_period(db: Session, user_id: int, start_date: date, end
 
 def get_nutrition_totals_by_date(db: Session, user_id: int, date: date) -> Dict:
     """Calculate total nutrition for a specific date"""
+    from core.food.fiber_table import enrich_items_with_fiber, sum_fiber
     from core.food.water_table import sum_water_ml
 
     logs = get_nutrition_logs_by_date(db, user_id, date)
@@ -593,7 +594,9 @@ def get_nutrition_totals_by_date(db: Session, user_id: int, date: date) -> Dict:
         total["protein"] += totals.get("protein") or 0
         total["fats"] += totals.get("fats") or 0
         total["carbs"] += totals.get("carbs") or 0
-        total["fiber"] += totals.get("fiber") or 0
+        # В старых записях клетчатки в totals нет — досчитываем по составу, как мини-приложение.
+        items = [dict(it) for it in log.items if isinstance(it, dict)] if isinstance(log.items, list) else []
+        total["fiber"] += max(totals.get("fiber") or 0, sum_fiber(enrich_items_with_fiber(items)))
         # Вода (#526) НЕ хранится в totals — считаем на чтении из items, как
         # и клетчатку в enrich_items_with_fiber, но без записи обратно в БД.
         total["water_ml"] += sum_water_ml(log.items or [])

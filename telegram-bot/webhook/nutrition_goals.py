@@ -1,4 +1,4 @@
-"""Derive daily macro goals from caloric budget + fixed split.
+"""Дневные цели для мини-приложения: те же калории и БЖУ, что в /day.
 
 Used by GET /api/day to populate progress bars.
 """
@@ -7,10 +7,8 @@ from datetime import date as date_type
 from typing import Optional
 
 from core.health.caloric_budget import get_daily_budget
+from core.health.nutrition_targets import macro_split
 
-PROTEIN_SHARE = 0.30
-FATS_SHARE = 0.30
-CARBS_SHARE = 0.40
 FIBER_GOAL_G = 30
 
 
@@ -38,9 +36,7 @@ def compute_goals(user_id: int, for_date: Optional[date_type] = None) -> dict:
     # deficit_pct is the magnitude (always positive for display): -15 → 15, +10 → -10 (surplus)
     return {
         "kcal": int(kcal),
-        "protein": round(kcal * PROTEIN_SHARE / 4),
-        "fats": round(kcal * FATS_SHARE / 9),
-        "carbs": round(kcal * CARBS_SHARE / 4),
+        **(budget.get("macros") or macro_split(kcal, None)),
         "fiber": FIBER_GOAL_G,
         "bmr": bmr,
         "activity_avg": activity_avg,

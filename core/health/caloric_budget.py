@@ -134,6 +134,7 @@ def get_daily_budget(
         get_activities_by_period,
         get_user_by_telegram_id,
     )
+    from core.health.nutrition_targets import macro_split, reference_weight
 
     user_tz = get_user_tz(user_id)
     today = for_date or datetime.now(user_tz).date()
@@ -258,6 +259,7 @@ def get_daily_budget(
                 total_burned = actual_tdee
                 has_garmin = True
         target = round(total_burned * ratio)
+        macros = macro_split(target, reference_weight(db, get_user_by_telegram_id(db, user_id), s))
 
         # --- Consumed: today's nutrition_log ---
         totals = get_nutrition_totals_by_date(db, user_id, today)
@@ -277,6 +279,7 @@ def get_daily_budget(
         return {
             "consumed": consumed,
             "target": target,
+            "macros": macros,  # белки, жиры, углеводы на день, г
             "remaining": remaining,
             "pct": pct,
             "warn": pct >= WARN_THRESHOLD * 100,

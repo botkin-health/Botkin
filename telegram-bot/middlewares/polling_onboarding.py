@@ -17,6 +17,7 @@ from core.env import botkin_env
 
 RESTART_COMMAND = "/restart"
 NEXT_DAY_COMMAND = "/nextday"
+SUNDAY_COMMAND = "/sunday"
 
 
 def _restart_onboarding(user_id: int) -> None:
@@ -93,6 +94,14 @@ class PollingOnboardingMiddleware(BaseMiddleware):
 
         if message.text == NEXT_DAY_COMMAND and botkin_env() == "dev":
             await message.answer(await asyncio.to_thread(_next_day, message.from_user.id))
+            return None
+
+        # Воскресное сообщение шлёт рассылка по расписанию, на стенде показываем его сразу.
+        if message.text == SUNDAY_COMMAND and botkin_env() == "dev":
+            from core.health.weekly_nutrition import KB_SUNDAY
+            from handlers.week import show_week
+
+            await show_week(message, message.from_user.id, KB_SUNDAY)
             return None
 
         msg = message.model_dump(mode="json", by_alias=True, exclude_none=True)
