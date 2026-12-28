@@ -275,3 +275,15 @@ def test_mixed_full_steps_partial_distance_stays_monotonic(client, api_db):
     assert r.status_code == 200
     row = get_activity_by_date(api_db, TEST_UID, past_day)
     assert float(row.distance_km) == 8.0, f"Частичная дистанция заместила полную: {row.distance_km}"
+
+
+def test_late_evening_utc_workout_lands_on_local_day(client, api_db):
+    """Эндпоинт передаёт пояс пользователя в разбор тренировок."""
+    from database.models import Workout
+
+    r = _post(
+        client,
+        exercise=[{"type": "56", "start_time": "2026-07-01T22:30:00Z", "end_time": "2026-07-01T23:10:00Z"}],
+    )
+    assert r.status_code == 200, r.text
+    assert api_db.query(Workout).one().date == date(2026, 7, 2)

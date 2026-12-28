@@ -640,8 +640,14 @@ def _build_cgm_block(db: Session, user_id: int) -> dict:
     """
     from sqlalchemy import text as _text
 
+    from core.health.glucose_stats import compute_glucose_stats
+
+    # Верхняя граница времени в каждом запросе — точки из будущего (GLUCOSE_FUTURE_TOLERANCE).
     last_row = db.execute(
-        _text("SELECT value, ts FROM glucose_readings WHERE user_id=:uid ORDER BY ts DESC LIMIT 1"),
+        _text(
+            "SELECT value, ts FROM glucose_readings WHERE user_id=:uid"
+            " AND ts <= NOW() + INTERVAL '10 minutes' ORDER BY ts DESC LIMIT 1"
+        ),
         {"uid": user_id},
     ).fetchone()
 
@@ -656,6 +662,7 @@ def _build_cgm_block(db: Session, user_id: int) -> dict:
             "SELECT date_trunc('hour', ts) AS h,"
             " round(percentile_cont(0.5) WITHIN GROUP (ORDER BY value)::numeric, 1) AS med"
             " FROM glucose_readings WHERE user_id=:uid AND ts >= NOW() - INTERVAL '24 hours'"
+            " AND ts <= NOW() + INTERVAL '10 minutes'"
             " GROUP BY h ORDER BY h"
         ),
         {"uid": user_id},
@@ -668,38 +675,31 @@ def _build_cgm_block(db: Session, user_id: int) -> dict:
         _text(
             "SELECT round(avg(value)::numeric, 1) FROM glucose_readings"
             " WHERE user_id=:uid AND ts >= NOW() - INTERVAL '7 days'"
+            " AND ts <= NOW() + INTERVAL '10 minutes'"
         ),
         {"uid": user_id},
     ).fetchone()
     avg_7d = float(avg_row[0]) if avg_row and avg_row[0] is not None else None
 
-    tir_row = db.execute(
+    # Проценты — общим хелпером (по длительности): сводка, агент и дашборд обязаны
+    # показывать одно число.
+    points = db.execute(
         _text(
-            "SELECT"
-            "  count(*) FILTER (WHERE value BETWEEN 3.9 AND 10.0) AS in_range,"
-            "  count(*) FILTER (WHERE value < 3.9) AS low,"
-            "  count(*) FILTER (WHERE value > 10.0) AS high,"
-            "  count(*) AS total"
-            " FROM glucose_readings"
+            "SELECT ts, value FROM glucose_readings"
             " WHERE user_id=:uid AND ts >= NOW() - INTERVAL '14 days'"
+            " AND ts <= NOW() + INTERVAL '10 minutes'"
         ),
         {"uid": user_id},
-    ).fetchone()
-
-    tir_pct = tir_low_pct = tir_high_pct = None
-    if tir_row and tir_row[3]:
-        total = tir_row[3]
-        tir_pct = round(tir_row[0] / total * 100, 1)
-        tir_low_pct = round(tir_row[1] / total * 100, 1)
-        tir_high_pct = round(tir_row[2] / total * 100, 1)
+    ).fetchall()
+    tir = compute_glucose_stats([float(p[1]) for p in points], [p[0] for p in points])
 
     return {
         "available": True,
         "current": current,
         "current_ts": current_ts,
-        "tir_pct": tir_pct,
-        "tir_low_pct": tir_low_pct,
-        "tir_high_pct": tir_high_pct,
+        "tir_pct": tir.get("tir_pct"),
+        "tir_low_pct": tir.get("below_pct"),
+        "tir_high_pct": tir.get("above_pct"),
         "readings_24h": readings_24h,
         "avg_7d": avg_7d,
     }

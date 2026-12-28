@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field, field_validator
 import uvicorn
 
 from bot_token import resolve_bot_token
+from core.health.blood_pressure import is_plausible_bp
 from core.health.hr_artifact import classify_hr_min
 
 logger = logging.getLogger(__name__)
@@ -323,6 +324,7 @@ async def receive_apple_health(
             create_or_update_activity,
             get_user_by_health_token,
             get_activity_by_date,
+            upsert_conventional_weight,
         )
 
         # ── Resolve user ──────────────────────────────────────────────────────
@@ -411,7 +413,11 @@ async def receive_apple_health(
             saved.append(f"activity_log: steps={payload.steps}, HR={heart_rate}, dist={payload.distance_walking_km}km")
 
             # ── 2. blood_pressure_logs (BP в отдельную таблицу — не затирается Garmin) ──
-            if payload.blood_pressure_systolic and payload.blood_pressure_diastolic:
+            has_bp = payload.blood_pressure_systolic and payload.blood_pressure_diastolic
+            if has_bp and not is_plausible_bp(payload.blood_pressure_systolic, payload.blood_pressure_diastolic):
+                logger.warning("Apple Health: неправдоподобное давление за %s пропущено", record_date)
+                saved.append("BP: пропущено, цифры неправдоподобны")
+            elif has_bp:
                 from sqlalchemy import text as _text
 
                 measured_at = datetime.combine(record_date, datetime.min.time().replace(hour=8))
@@ -438,33 +444,22 @@ async def receive_apple_health(
             # Issue #56: раньше тут был create_weight(date=record_date, ...) —
             # но сигнатура принимает measured_at: datetime, не date → TypeError,
             # а у create_weight нет ON CONFLICT → повторная отправка за день падала
-            # на UniqueViolation. Зеркалим идемпотентный UPSERT из v2 (см. ниже).
+            # на UniqueViolation. Идемпотентность — в upsert_conventional_weight.
             if payload.weight_kg and payload.weight_kg > 30:
-                from sqlalchemy import text as _text
-
                 weight_ts = datetime.combine(record_date, datetime.min.time().replace(hour=8))
-                db.execute(
-                    _text(
-                        """INSERT INTO weights
-                           (user_id, measured_at, weight, body_fat, lean_mass_kg, water, source)
-                           VALUES (:uid, :ts, :w, :bf, :lean, :wt, 'apple_health_shortcut')
-                           ON CONFLICT (user_id, measured_at) DO UPDATE
-                             SET weight = EXCLUDED.weight,
-                                 body_fat = EXCLUDED.body_fat,
-                                 lean_mass_kg = EXCLUDED.lean_mass_kg,
-                                 water = EXCLUDED.water,
-                                 source = EXCLUDED.source"""
-                    ),
-                    {
-                        "uid": target_user_id,
-                        "ts": weight_ts,
-                        "w": payload.weight_kg,
-                        "bf": payload.body_fat_pct,
-                        "lean": _lean_mass_kg(payload),
-                        "wt": payload.water_pct,
-                    },
+                weight_result = upsert_conventional_weight(
+                    db,
+                    user_id=target_user_id,
+                    measured_at=weight_ts,
+                    local_day=record_date,
+                    user_tz=_user_tz(db, target_user_id),
+                    weight=payload.weight_kg,
+                    body_fat=payload.body_fat_pct,
+                    lean_mass_kg=_lean_mass_kg(payload),
+                    water=payload.water_pct,
+                    source="apple_health_shortcut",
                 )
-                saved.append(f"weights: {payload.weight_kg}kg, fat={payload.body_fat_pct}%")
+                saved.append(f"weights: {payload.weight_kg}kg, fat={payload.body_fat_pct}% ({weight_result})")
 
             db.commit()
 
@@ -494,6 +489,19 @@ async def receive_apple_health(
     }
 
 
+def _user_tz(db, user_id: int):
+    """Пояс пользователя через УЖЕ открытую сессию (у неё есть RLS-контекст)."""
+    from zoneinfo import ZoneInfo
+
+    from database.models import User
+
+    row = db.query(User.timezone).filter(User.telegram_id == user_id).first()
+    try:
+        return ZoneInfo((row[0] if row else None) or "Europe/Moscow")
+    except (KeyError, ValueError):  # ZoneInfoNotFoundError — подкласс KeyError
+        return ZoneInfo("Europe/Moscow")
+
+
 def _lean_mass_kg(payload: "AppleHealthPayload") -> Optional[float]:
     """Lean Body Mass из payload: v2 кладёт в lean_mass_kg, шорткат v1 — в muscle_mass_kg."""
     return payload.lean_mass_kg if payload.lean_mass_kg is not None else payload.muscle_mass_kg
@@ -518,6 +526,25 @@ def _hae_pick(rec: dict, *keys, default=None):
         if k in rec and rec[k] is not None:
             return rec[k]
     return default
+
+
+_KG_PER_LB = 0.45359237
+_KG_UNITS = {"", "kg", "kgs", "kilogram", "kilograms", "кг"}  # пусто = кг, как было всегда
+_LB_UNITS = {"lb", "lbs", "pound", "pounds"}
+
+
+def _mass_to_kg(qty, units: str, metric: str) -> Optional[float]:
+    """Масса из HAE → кг. Незнакомая единица → None: лучше дырка, чем 176 «кг» из фунтов."""
+    if qty is None or float(qty) <= 0:  # пустая запись, а не «0 кг»
+        return None
+    unit = units.strip()
+    if unit in _KG_UNITS:
+        return round(float(qty), 2)
+    if unit in _LB_UNITS:
+        return round(float(qty) * _KG_PER_LB, 2)
+    # Значение в лог не пишем — это медданные.
+    logger.warning("HAE %s: неизвестная единица массы %r — запись пропущена", metric, unit[:20])
+    return None
 
 
 _KCAL_PER_MJ = 239.006
@@ -659,12 +686,16 @@ def _hae_to_daily_payloads(metrics: list[dict]) -> dict[str, AppleHealthPayload]
             elif name in ("walking_asymmetry_percentage", "walking_asymmetry"):
                 slot["walking_asymmetry_pct"] = round(float(_hae_pick(rec, "qty", "Avg", default=0)), 2)
             elif name in ("weight_body_mass", "body_mass", "weight"):
-                slot["weight_kg"] = round(float(_hae_pick(rec, "qty", "Avg", default=0)), 2)
+                kg = _mass_to_kg(_hae_pick(rec, "qty", "Avg"), units, name)
+                if kg is not None:
+                    slot["weight_kg"] = kg
             elif name == "body_fat_percentage":
                 # HAE шлёт уже в процентах (например 27.4), не во фракции.
                 slot["body_fat_pct"] = round(float(_hae_pick(rec, "qty", "Avg", default=0)), 1)
             elif name == "lean_body_mass":
-                slot["lean_mass_kg"] = round(float(_hae_pick(rec, "qty", "Avg", default=0)), 2)
+                kg = _mass_to_kg(_hae_pick(rec, "qty", "Avg"), units, name)
+                if kg is not None:
+                    slot["lean_mass_kg"] = kg
             elif name == "vo2_max":
                 slot["vo2_max"] = round(float(_hae_pick(rec, "qty", "Avg", default=0)), 1)
             elif name == "respiratory_rate":
@@ -1249,8 +1280,14 @@ def _hae_bp_measurements(metrics: list[dict]) -> list[dict]:
             _put(sys_by_ts if name == "blood_pressure_systolic" else dia_by_ts, ts, qty)
 
     rows = []
+    skipped = 0
     for ts in sorted(set(sys_by_ts) & set(dia_by_ts)):
+        if not is_plausible_bp(sys_by_ts[ts], dia_by_ts[ts]):
+            skipped += 1
+            continue
         rows.append({"measured_at": ts, "systolic": sys_by_ts[ts], "diastolic": dia_by_ts[ts]})
+    if skipped:
+        logger.warning("HAE: пропущено неправдоподобных замеров давления: %d", skipped)
     return rows
 
 
@@ -1530,7 +1567,12 @@ async def receive_apple_health_v2(
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
     from database import SessionLocal
-    from database.crud import create_or_update_activity, get_user_by_health_token, get_activity_by_date
+    from database.crud import (
+        create_or_update_activity,
+        get_activity_by_date,
+        get_user_by_health_token,
+        upsert_conventional_weight,
+    )
     from sqlalchemy import text as _text
 
     if APPLE_HEALTH_TOKEN and hmac.compare_digest(bearer_token, APPLE_HEALTH_TOKEN):
@@ -1619,7 +1661,11 @@ async def receive_apple_health_v2(
                 f"activity (steps={payload.steps}, HR={heart_rate}, HRV={payload.hrv}, sleep={f'{payload.sleep_hours}h' if payload.sleep_hours is not None else 'None'})"
             )
 
-            if payload.blood_pressure_systolic and payload.blood_pressure_diastolic:
+            has_bp = payload.blood_pressure_systolic and payload.blood_pressure_diastolic
+            if has_bp and not is_plausible_bp(payload.blood_pressure_systolic, payload.blood_pressure_diastolic):
+                logger.warning("Apple Health: неправдоподобное давление за %s пропущено", record_date)
+                saved.append("BP: пропущено, цифры неправдоподобны")
+            elif has_bp:
                 measured_at = datetime.combine(record_date, datetime.min.time().replace(hour=8))
                 # Условная метка 08:00 — только если настоящих замеров за этот день
                 # нет. Иначе суточный агрегат встанет ещё одной строкой рядом с
@@ -1648,30 +1694,19 @@ async def receive_apple_health_v2(
 
             if payload.weight_kg and payload.weight_kg > 30:
                 weight_ts = datetime.combine(record_date, datetime.min.time().replace(hour=8))
-                # Прямой UPSERT — create_weight не имеет ON CONFLICT, и при повторных
-                # вызовах (manual export второй раз) валится на UniqueViolation.
-                db.execute(
-                    _text(
-                        """INSERT INTO weights
-                           (user_id, measured_at, weight, body_fat, lean_mass_kg, water, source)
-                           VALUES (:uid, :ts, :w, :bf, :lean, :wt, 'apple_health_v2')
-                           ON CONFLICT (user_id, measured_at) DO UPDATE
-                             SET weight = EXCLUDED.weight,
-                                 body_fat = EXCLUDED.body_fat,
-                                 lean_mass_kg = EXCLUDED.lean_mass_kg,
-                                 water = EXCLUDED.water,
-                                 source = EXCLUDED.source"""
-                    ),
-                    {
-                        "uid": target_user_id,
-                        "ts": weight_ts,
-                        "w": payload.weight_kg,
-                        "bf": payload.body_fat_pct,
-                        "lean": _lean_mass_kg(payload),
-                        "wt": payload.water_pct,
-                    },
+                weight_result = upsert_conventional_weight(
+                    db,
+                    user_id=target_user_id,
+                    measured_at=weight_ts,
+                    local_day=record_date,
+                    user_tz=_user_tz(db, target_user_id),
+                    weight=payload.weight_kg,
+                    body_fat=payload.body_fat_pct,
+                    lean_mass_kg=_lean_mass_kg(payload),
+                    water=payload.water_pct,
+                    source="apple_health_v2",
                 )
-                saved.append(f"weight {payload.weight_kg}kg")
+                saved.append(f"weight {payload.weight_kg}kg ({weight_result})")
 
             details.append({"date": d_str, "saved": saved})
 

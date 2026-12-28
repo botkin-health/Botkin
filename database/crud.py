@@ -806,6 +806,64 @@ def upsert_device_weight(
     return False
 
 
+# Каналы, которые знают только ДЕНЬ взвешивания и ставят условное время (08:00 у
+# Apple, 12:00 UTC у Health Connect). Их строки — не подтверждение замера, как и
+# тестовые: e2e-строку потом удалят, и настоящий вес пропал бы вместе с ней.
+_NOT_REAL_MEASUREMENT_SOURCES = ("apple_health_v2", "apple_health_shortcut", "health_connect", "e2e_test")
+_SAME_WEIGHT_TOLERANCE_KG = 0.1
+
+
+def upsert_conventional_weight(
+    db: Session,
+    user_id: int,
+    measured_at: datetime,
+    local_day: date,
+    user_tz,
+    weight: float,
+    source: str,
+    body_fat: Optional[float] = None,
+    water: Optional[float] = None,
+    lean_mass_kg: Optional[float] = None,
+) -> str:
+    """Записать вес с УСЛОВНЫМ временем, не дублируя настоящий замер того же дня.
+
+    Возвращает 'inserted' | 'updated' | 'duplicate'. Не коммитит.
+
+    - строка с этим же ключом уже есть → обновляем (None не затирает заполненное);
+    - за тот же местный день есть настоящий замер другого источника с тем же весом
+      (±0,1 кг) → новую строку не заводим, только дописываем в замер пустые поля;
+    - иначе вставляем.
+    """
+    fields = {"body_fat": body_fat, "water": water, "lean_mass_kg": lean_mass_kg}
+    own = db.query(Weight.id).filter(Weight.user_id == user_id, Weight.measured_at == measured_at).first()
+    if own is None:
+        day_start = datetime(local_day.year, local_day.month, local_day.day, tzinfo=user_tz)
+        next_day = local_day + timedelta(days=1)
+        day_end = datetime(next_day.year, next_day.month, next_day.day, tzinfo=user_tz)
+        candidates = (
+            db.query(Weight)
+            .filter(
+                Weight.user_id == user_id,
+                Weight.measured_at >= day_start.astimezone(timezone.utc),
+                Weight.measured_at < day_end.astimezone(timezone.utc),
+                func.coalesce(Weight.source, "").notin_(_NOT_REAL_MEASUREMENT_SOURCES),
+            )
+            .order_by(Weight.measured_at)
+            .all()
+        )
+        for real in candidates:
+            # Допуск с запасом на двоичную дробь: 70.1 − 70.0 = 0.0999…94 / 0.1000…01.
+            if abs(real.weight - weight) <= _SAME_WEIGHT_TOLERANCE_KG + 1e-6:
+                for field, value in fields.items():
+                    if value is not None and getattr(real, field) is None:
+                        setattr(real, field, value)
+                db.flush()
+                return "duplicate"
+
+    created = upsert_device_weight(db, user_id=user_id, measured_at=measured_at, weight=weight, source=source, **fields)
+    return "inserted" if created else "updated"
+
+
 def get_latest_weight(db: Session, user_id: int) -> Optional[Weight]:
     """Get the most recent weight measurement"""
     return db.query(Weight).filter(Weight.user_id == user_id).order_by(desc(Weight.measured_at)).first()

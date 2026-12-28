@@ -252,6 +252,13 @@ def test_log_bp_returns_200(client, db_session, monkeypatch):
     assert len(execute_calls) == 1
 
 
+def test_log_bp_implausible_returns_readable_422(client):
+    """Агент видит тело 422 и пересказывает его человеку — текст должен дойти целиком."""
+    r = client.post("/api/agent/log_bp", json={"systolic": 80, "diastolic": 120})
+    assert r.status_code == 422
+    assert "Перепроверь" in r.text
+
+
 def test_log_bp_defaults_to_now(client, db_session, monkeypatch):
     """POST /log_bp without measured_at uses current time — no 422 validation error."""
     execute_calls = []

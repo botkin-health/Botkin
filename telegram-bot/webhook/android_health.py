@@ -21,6 +21,8 @@ from pydantic import BaseModel, Field
 
 from webhook.apple_health import app, verify_token  # регистрируем маршрут на тот же app
 
+from core.health.blood_pressure import is_plausible_bp
+
 logger = logging.getLogger(__name__)
 
 # ── Pydantic-схема: сырые записи Health Connect ──────────────────────────────
@@ -353,7 +355,11 @@ def _hc_aggregate_by_day(payload: HealthConnectPayload, user_tz) -> dict:
                 s["_bf_time"] = rec.time
 
     # ── blood_pressure: каждый замер отдельно ────────────────────────────────
+    bp_skipped = 0
     for rec in payload.blood_pressure or []:
+        if not is_plausible_bp(rec.systolic, rec.diastolic):
+            bp_skipped += 1
+            continue
         d = _to_local_date(rec.time, user_tz)
         if d:
             dt = _parse_utc(rec.time)
@@ -364,6 +370,8 @@ def _hc_aggregate_by_day(payload: HealthConnectPayload, user_tz) -> dict:
                     "measured_at": dt,
                 }
             )
+    if bp_skipped:
+        logger.warning("Health Connect: пропущено неправдоподобных замеров давления: %d", bp_skipped)
 
     # ── active_calories → raw_data (см. #525.2 — активные калории также пишутся
     # в колонку activity_log.active_calories в endpoint'е ниже, но не перетирая
@@ -519,7 +527,7 @@ def _hc_exercise_type_name(code: str) -> str:
     return f"тренировка (код {code})"
 
 
-def _hc_exercise_to_rows(exercise: list, user_id: int) -> list:
+def _hc_exercise_to_rows(exercise: list, user_id: int, user_tz=timezone.utc) -> list:
     """`exercise[]` (ExerciseSessionRecord, сырые dict) → строки таблицы `workouts`.
 
     Повторяет паттерн `_hae_workouts_to_rows` (apple_health.py): невалидные
@@ -528,6 +536,9 @@ def _hc_exercise_to_rows(exercise: list, user_id: int) -> list:
     пере-синке: повтор не должен плодить дубли до реальной вставки в БД,
     где дедуп окончательно решает `_insert_new_workouts` по UNIQUE(user_id,
     start_time)).
+
+    Дата — местная (`user_tz`), как у шагов и сна: иначе тренировка в 01:30 по
+    Москве уезжала на вчера.
     """
     rows = []
     for rec in exercise or []:
@@ -550,7 +561,7 @@ def _hc_exercise_to_rows(exercise: list, user_id: int) -> list:
         rows.append(
             {
                 "user_id": user_id,
-                "date": start_dt.date().isoformat(),
+                "date": start_dt.astimezone(user_tz).date().isoformat(),
                 "workout_type": workout_type,
                 "duration_minutes": duration_min,
                 "start_time": start_dt,
@@ -633,7 +644,12 @@ async def receive_android_health(
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
     from database import SessionLocal
-    from database.crud import create_or_update_activity, get_activity_by_date, get_user_by_health_token
+    from database.crud import (
+        create_or_update_activity,
+        get_activity_by_date,
+        get_user_by_health_token,
+        upsert_conventional_weight,
+    )
     from sqlalchemy import text as _text
 
     from webhook.apple_health import _insert_new_workouts
@@ -763,29 +779,21 @@ async def receive_android_health(
 
             # ── 3. weights — последний за день, фильтр >30 кг ─────────────────
             if agg.get("weight_kg"):
-                # Берём полдень дня как timestamp (у HC нет точного времени в agg)
-                # В реальном замере время из weight_records уже учтено агрегатором
+                # Условный полдень UTC: время замера агрегатор не отдаёт. Менять ключ
+                # нельзя без чистки уже сохранённых строк — иначе они задвоятся.
                 from datetime import time as _time
 
-                weight_ts = datetime.combine(record_date, _time(12, 0), tzinfo=timezone.utc)
-                db.execute(
-                    _text(
-                        """INSERT INTO weights
-                           (user_id, measured_at, weight, body_fat, source)
-                           VALUES (:uid, :ts, :w, :bf, 'health_connect')
-                           ON CONFLICT (user_id, measured_at) DO UPDATE
-                             SET weight = EXCLUDED.weight,
-                                 body_fat = EXCLUDED.body_fat,
-                                 source = EXCLUDED.source"""
-                    ),
-                    {
-                        "uid": target_user_id,
-                        "ts": weight_ts,
-                        "w": agg["weight_kg"],
-                        "bf": agg.get("body_fat_pct"),
-                    },
+                weight_result = upsert_conventional_weight(
+                    db,
+                    user_id=target_user_id,
+                    measured_at=datetime.combine(record_date, _time(12, 0), tzinfo=timezone.utc),
+                    local_day=record_date,
+                    user_tz=user_tz,
+                    weight=agg["weight_kg"],
+                    body_fat=agg.get("body_fat_pct"),
+                    source="health_connect",
                 )
-                saved.append(f"weight {agg['weight_kg']}kg")
+                saved.append(f"weight {agg['weight_kg']}kg ({weight_result})")
 
             details.append({"date": d.isoformat(), "saved": saved})
 
@@ -794,7 +802,9 @@ async def receive_android_health(
         # отдельно от daily. Дедуп/защита чужого источника — _insert_new_workouts
         # (тот же паттерн, что и HAE-тренировки в apple_health.py).
         workouts_inserted = 0
-        exercise_rows = _hc_exercise_to_rows([rec.model_dump() for rec in (payload.exercise or [])], target_user_id)
+        exercise_rows = _hc_exercise_to_rows(
+            [rec.model_dump() for rec in (payload.exercise or [])], target_user_id, user_tz
+        )
         if exercise_rows:
             workouts_inserted = _insert_new_workouts(db, target_user_id, exercise_rows)
 

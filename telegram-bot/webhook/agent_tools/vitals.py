@@ -4,9 +4,10 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy.orm import Session
 
+from core.health.blood_pressure import BP_RECHECK_TEXT, is_plausible_bp
 from database.models import EcgRecord, HeartRateEvent
 from webhook.jwt_auth import get_agent_user, get_db, require_agent_scope
 from .common import _dt_isoformat_local, parse_agent_date_or_datetime
@@ -15,10 +16,17 @@ router = APIRouter(prefix="/api/agent", tags=["agent-tools-vitals"])
 
 
 class LogBPRequest(BaseModel):
-    systolic: int = Field(..., ge=50, le=300, description="Systolic pressure mmHg")
-    diastolic: int = Field(..., ge=30, le=200, description="Diastolic pressure mmHg")
+    systolic: int = Field(..., description="Systolic pressure mmHg")
+    diastolic: int = Field(..., description="Diastolic pressure mmHg")
     pulse: Optional[int] = Field(None, ge=30, le=250, description="Pulse bpm")
     measured_at: Optional[str] = None  # ISO datetime; defaults to now
+
+    @model_validator(mode="after")
+    def _plausible(self):
+        # Текст 422 читает агент и пересказывает человеку — поэтому по-русски и с действием.
+        if not is_plausible_bp(self.systolic, self.diastolic):
+            raise ValueError(f"Замер не записан, похоже на опечатку. {BP_RECHECK_TEXT}")
+        return self
 
 
 EARLIEST_PLAUSIBLE_MEASUREMENT = datetime(2000, 1, 1, tzinfo=timezone.utc)

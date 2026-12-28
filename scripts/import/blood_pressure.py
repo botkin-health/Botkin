@@ -20,6 +20,9 @@ from pathlib import Path
 
 import psycopg2
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from core.health.blood_pressure import is_plausible_bp  # noqa: E402
+
 ROOT = Path(__file__).parent.parent
 CSV_PATH = ROOT / "data/apple-health/parsed/blood_pressure_manual.csv"
 USER_ID = 895655
@@ -45,6 +48,9 @@ def load_csv(path: Path) -> list[dict]:
         reader = csv.DictReader(f)
         for row in reader:
             try:
+                if not is_plausible_bp(int(row["Systolic"]), int(row["Diastolic"])):
+                    print(f"⚠️  Неправдоподобное давление, пропускаю: {row['Date']}")
+                    continue
                 rows.append(
                     {
                         "measured_at": parse_date(row["Date"]),

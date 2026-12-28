@@ -10,6 +10,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from aiogram.exceptions import TelegramBadRequest
 
+from core.health.blood_pressure import bp_recheck_message, is_plausible_bp  # noqa: E402
 from core.infra.tz import now_in_user_tz  # noqa: E402  (время в TZ пользователя)
 from pathlib import Path
 import asyncio
@@ -361,7 +362,7 @@ async def process_photos_list(
         if router_result and router_result.get("type") == "bp":
             data = router_result.get("data", {})
             sys_v, dia_v, pulse_v = data.get("systolic"), data.get("diastolic"), data.get("pulse")
-            if sys_v and dia_v and (70 <= sys_v <= 250) and (40 <= dia_v <= 150) and (sys_v > dia_v):
+            if is_plausible_bp(sys_v, dia_v):
                 from helpers.db_save import save_bp_to_db, user_measured_at
 
                 telegram_user_id = int(message.from_user.id)
@@ -399,6 +400,9 @@ async def process_photos_list(
                     await processing_msg.edit_text(
                         f"🩺 Распознано: {sys_v}/{dia_v} (сохранение не удалось)", parse_mode="HTML"
                     )
+                return
+            if sys_v and dia_v:
+                await processing_msg.edit_text(bp_recheck_message(sys_v, dia_v), parse_mode=None)
                 return
     except Exception as e:
         logger.warning(f"LLM по фото не сработал, fallback на parse_menu_photo: {e}")
@@ -930,6 +934,15 @@ async def _handle_libreview_csv(message: Message, msg: Message) -> bool:
         )
         return True
 
+    skipped_future = result.get("skipped_future", 0)
+    if result.get("glucose_points", 0) == 0 and skipped_future:
+        await processing.edit_text(
+            "⚠️ Все даты в файле получаются из будущего, поэтому ничего не загрузил. "
+            "Проверь дату и часовой пояс на устройстве и выгрузи файл ещё раз.",
+            parse_mode=None,
+        )
+        return True
+
     if result.get("glucose_points", 0) == 0:
         await processing.edit_text("В файле не нашёл точек глюкозы. Это точно выгрузка из LibreView?", parse_mode=None)
         return True
@@ -943,8 +956,10 @@ async def _handle_libreview_csv(message: Message, msg: Message) -> bool:
         f"✅ Загрузил историю глюкозы из LibreView.\n\n"
         f"Точек в файле: {total}\n"
         f"Новых добавлено: {inserted}\n"
-        f"Период: {first} — {last}\n\n"
-        f"Теперь могу анализировать эти дни — спрашивай про сахар за любой день и про реакцию на еду.",
+        f"Период: {first} — {last}\n"
+        + (f"Пропустил точек с датой из будущего: {skipped_future}\n" if skipped_future else "")
+        + "\n"
+        "Теперь могу анализировать эти дни — спрашивай про сахар за любой день и про реакцию на еду.",
         parse_mode=None,
     )
     logger.info(f"LibreView CSV импорт для {user_id}: {result}")
@@ -1595,7 +1610,7 @@ async def handle_description(
             # 🩺 BP — фото тонометра + caption, или текст-описание после фото
             data = router_result.get("data", {})
             sys_v, dia_v, pulse_v = data.get("systolic"), data.get("diastolic"), data.get("pulse")
-            if sys_v and dia_v and (70 <= sys_v <= 250) and (40 <= dia_v <= 150) and (sys_v > dia_v):
+            if is_plausible_bp(sys_v, dia_v):
                 from helpers.db_save import save_bp_to_db, user_measured_at
 
                 telegram_user_id = int(message.from_user.id)
@@ -1629,6 +1644,16 @@ async def handle_description(
                 )
                 state_manager.clear_state(user_id)
                 return
+
+            # Раньше здесь не было ответа вовсе — человек думал, что замер записан.
+            await processing_message.edit_text(
+                bp_recheck_message(sys_v, dia_v)
+                if sys_v and dia_v
+                else "🩺 Не разобрал цифры давления. Напиши их текстом, например: 120/80",
+                parse_mode=None,
+            )
+            state_manager.clear_state(user_id)
+            return
 
         else:
             # 🐛 FIX 26.05.2026: фото + caption где роутер не распознал ни food/

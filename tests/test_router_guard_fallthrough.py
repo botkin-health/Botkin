@@ -100,10 +100,46 @@ async def test_plausible_weight_still_saved_not_sent_to_agent():
     assert agent_text is None
 
 
+async def _run_bp(text: str, data: dict):
+    """(текст для агента или None, ответы пользователю, мок save_bp)."""
+    from handlers.text import handle_text_message
+
+    save_bp = MagicMock(return_value=True)
+    msg = _make_text_message(USER_ID, text)
+    processing = MagicMock(message_id=779, edit_text=AsyncMock(), delete=AsyncMock())
+    msg.answer = AsyncMock(return_value=processing)
+    agent = MagicMock(return_value="ок")
+    with (
+        patch(LLM_ANALYZE, return_value={"type": "bp", "data": data}),
+        patch(ASK_AGENT, agent),
+        patch(AGENT_LAST_TURN_WAS_QUESTION, return_value=False),
+        patch("helpers.db_save.save_bp_to_db", save_bp),
+        patch("logging.FileHandler", return_value=logging.NullHandler()),
+    ):
+        await handle_text_message(msg, USER_ID, MagicMock())
+    shown = [str(c.args[0]) for c in (*msg.answer.await_args_list, *processing.edit_text.await_args_list) if c.args]
+    return agent.called, shown, save_bp
+
+
 @pytest.mark.asyncio
-async def test_bp_with_unrealistic_values_reaches_agent_not_silence():
-    """Третий провал той же природы: роутер вернул bp, но цифры нереалистичны
-    (или их нет) — ни `if`, ни `elif` ветки bp не срабатывали, код выходил из
-    цепочки молча."""
-    agent_text, _ = await _run("давление 300 на 200", {"type": "bp", "data": {"systolic": 300, "diastolic": 200}})
-    assert agent_text is not None, "ask_agent не вызван — замер с нереалистичными цифрами молча потерян"
+@pytest.mark.parametrize("text,sys_v,dia_v", [("давление 300 на 200", 300, 200), ("80/127", 80, 127)])
+async def test_bp_with_unrealistic_values_asks_to_recheck(text, sys_v, dia_v):
+    """Опечатка в давлении: не пишем и прямо просим перепроверить — не тишина."""
+    agent_called, shown, save_bp = await _run_bp(text, {"systolic": sys_v, "diastolic": dia_v})
+    save_bp.assert_not_called()
+    assert not agent_called
+    assert any("Перепроверь" in t for t in shown)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "text,data",
+    [
+        ("давление 300 на 200 — такое бывает?", {"systolic": 300, "diastolic": 200}),
+        ("давление померил, но цифры не запомнил", {}),
+    ],
+)
+async def test_bp_question_or_no_numbers_reaches_agent(text, data):
+    agent_called, _, save_bp = await _run_bp(text, data)
+    save_bp.assert_not_called()
+    assert agent_called
