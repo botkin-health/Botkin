@@ -398,7 +398,7 @@ ssh root@116.203.213.137 "docker ps | grep healthvault"
 gh workflow run deploy-prod.yml -f branch=main
 
 # тесты локально (dummy-ключи из tests/conftest.py, DATABASE_URL не нужна — in-memory SQLite)
-PYTHONPATH=. pytest tests/ -v --ignore=tests/integration --ignore=tests/test_nutrition_parsing.py
+PYTHONPATH=. pytest tests/ -v
 ```
 
 Подробнее про деплой (GHCR-образ, `docker-compose.prod.yml` pull-only) — `04_workflows.md` §1 и `docs/DEPLOYMENT.md`.

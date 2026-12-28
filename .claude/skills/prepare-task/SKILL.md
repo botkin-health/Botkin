@@ -13,7 +13,7 @@ description: Берёт задачу Botkin в работу и готовит п
 - **Worktree:** `.claude/worktrees/<ветка, `/` → `+`>` (напр. ветка `fix/foo` → `.claude/worktrees/fix+foo`).
 - **Ветки:** `feat/ fix/ chore/ refactor/ test/ docs/` + короткий слаг. Номер issue в имя ветки НЕ кладём — связь через PR (`Closes #N`).
 - **Коммиты:** conventional, **на русском**, со scope (напр. `fix(nutrition): …`). Атомарные, со ссылкой на issue.
-- **Проверки (gate):** `ruff check .` · `ruff format --check .` · `PYTHONPATH=. pytest tests/ --ignore=tests/integration --ignore=tests/test_nutrition_parsing.py`. (mypy сконфигурён, но в CI не гоняется — опционально.)
+- **Проверки (gate):** `ruff check .` · `ruff format --check .` · `PYTHONPATH=. pytest tests/`. (mypy сконфигурён, но в CI не гоняется — опционально.)
 - **Язык общения и записей в трекер:** русский.
 
 Любой шаг упал/неоднозначен → **СТОП**, спросить пользователя. Не угадывать.

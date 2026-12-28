@@ -80,10 +80,11 @@ Telegram ID и личные данные пользователей — в `~/.c
 ### Тесты
 
 ```bash
-# Запуск всех unit-тестов (integration и live LLM исключены по умолчанию)
-PYTHONPATH=. pytest tests/ -v \
-  --ignore=tests/integration \
-  --ignore=tests/test_nutrition_parsing.py
+# Обычный набор (integration, e2e и live LLM исключены в pyproject.toml)
+PYTHONPATH=. pytest tests/ -v
+
+# integration + e2e на временном Postgres (нужен Docker); уровни и правила — docs/testing.md
+make test-db
 
 # Запуск одного файла
 PYTHONPATH=. pytest tests/test_nutrition_logic.py -v
