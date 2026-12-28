@@ -26,7 +26,14 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from core.health.biomarkers import load_biomarkers
-from core.health.glucose_stats import GLUCOSE_STALE_THRESHOLD_MIN, TIR_LOW, compute_glucose_stats, glucose_staleness
+from core.health.glucose_stats import (
+    GLUCOSE_FUTURE_TOLERANCE,
+    GLUCOSE_STALE_THRESHOLD_MIN,
+    TIR_LOW,
+    compute_glucose_stats,
+    glucose_coverage_pct,
+    glucose_staleness,
+)
 from core.health.ref_ranges import explicit_sex, ref_range
 from database.models import ActivityLog, BloodPressureLog, BloodTest, GlucoseReading, User, Weight, Workout
 from services import health_summary_texts as T
@@ -68,8 +75,7 @@ BP_STAGE1 = (130, 80)  # AHA/ACC 2017: «Stage 1»
 BP_HIGH_MIN_COUNT = 2
 GLUCOSE_TIR_MIN_PCT = 70.0  # международный консенсус CGM (Battelino 2019): TIR >70 %
 GLUCOSE_TBR_MAX_PCT = 4.0  # TBR (<3,9) <4 %
-GLUCOSE_EXPECTED_PER_DAY = 288  # Libre: точка ~каждые 5 мин
-GLUCOSE_MIN_COVERAGE = 0.7  # ≥70 % ожидаемых точек
+GLUCOSE_MIN_COVERAGE_PCT = 70.0  # ≥70 % времени окна с данными (Battelino 2019)
 WEIGHT_CHANGE_PCT = 3.0  # эвристика: ≥3 % за 14 дн.
 WEIGHT_CHANGE_DAYS = 14
 WEIGHT_MIN_GAP_DAYS = 7  # два замера не ближе 7 дн. друг к другу
@@ -775,28 +781,32 @@ def _bp_stream(db, user_id, ctx: _Ctx):
 
 
 def _glucose_stream(db, user_id, ctx: _Ctx, now: Optional[datetime] = None):
+    now = now or datetime.now(timezone.utc)
+    not_future = GlucoseReading.ts <= now + GLUCOSE_FUTURE_TOLERANCE
     last = db.execute(
-        select(GlucoseReading).where(GlucoseReading.user_id == user_id).order_by(GlucoseReading.ts.desc()).limit(1)
+        select(GlucoseReading)
+        .where(GlucoseReading.user_id == user_id, not_future)
+        .order_by(GlucoseReading.ts.desc())
+        .limit(1)
     ).scalar_one_or_none()
     if last is None:
         return None, []
-    now = now or datetime.now(timezone.utc)
     since = now - timedelta(days=ctx.days)  # скользящее окно по времени, а не по датам: неполного «дня» нет
     rows = list(
         db.execute(
             select(GlucoseReading)
-            .where(GlucoseReading.user_id == user_id, GlucoseReading.ts >= since)
+            .where(GlucoseReading.user_id == user_id, GlucoseReading.ts >= since, not_future)
             .order_by(GlucoseReading.ts)
         ).scalars()
     )
     vals = [float(r.value) for r in rows]
     n = len(vals)
-    stats = compute_glucose_stats(vals)
+    timestamps = [r.ts for r in rows]
+    stats = compute_glucose_stats(vals, timestamps)
     stale = glucose_staleness(last.ts, now)
     ld = _local_date(last.ts, ctx.tz)
-    expected = ctx.days * GLUCOSE_EXPECTED_PER_DAY
-    enough = n >= GLUCOSE_MIN_COVERAGE * expected
-    status = "stale" if n == 0 else ("ok" if enough else "insufficient")
+    coverage = glucose_coverage_pct(timestamps, timedelta(days=ctx.days))
+    status = "stale" if n == 0 else ("ok" if coverage >= GLUCOSE_MIN_COVERAGE_PCT else "insufficient")
     per_day: dict[date, list[float]] = {}
     for r in rows:
         per_day.setdefault(_local_date(r.ts, ctx.tz), []).append(float(r.value))
@@ -811,8 +821,7 @@ def _glucose_stream(db, user_id, ctx: _Ctx, now: Optional[datetime] = None):
         series=_series(by, _rng(ctx.today, ctx.days)),
         extra={
             "n": n,
-            "expected_n": expected,
-            "coverage_pct": round(100 * n / expected, 1) if expected else None,
+            "coverage_pct": coverage,
             "tir_pct": stats.get("tir_pct"),
             "tbr_pct": stats.get("below_pct"),
             "tar_pct": stats.get("above_pct"),

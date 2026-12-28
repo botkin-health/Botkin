@@ -318,7 +318,7 @@ def _cgm(db, n, value_fn, days=7):
 
 def test_glucose_low_coverage_is_insufficient(test_db):
     _user(test_db)
-    _cgm(test_db, 600, lambda i: 13.0)  # 600 < 0.7 × 2016
+    _cgm(test_db, 576, lambda i: 13.0, days=2)  # 2 суток из 7
     s = _build(test_db)
     assert s.attention == [] and s.streams["glucose"].status == "insufficient"
 
@@ -336,6 +336,36 @@ def test_glucose_good_values_no_attention(test_db):
     _cgm(test_db, 2000, lambda i: 5.5)
     s = _build(test_db)
     assert s.attention == [] and s.streams["glucose"].status == "ok"
+
+
+def test_glucose_15min_sensor_has_full_coverage(test_db):
+    """Libre 2 / CSV LibreView пишут раз в 15 минут — это полная история, а не 33 %."""
+    _user(test_db)
+    _cgm(test_db, 7 * 96, lambda i: 5.5)
+    c = _build(test_db).streams["glucose"]
+    assert c.status == "ok" and c.extra["coverage_pct"] == 100.0
+
+
+def test_glucose_tir_weighted_by_time(test_db):
+    """Полнедели по 5 мин в норме и полнедели по 15 мин выше → 50 %, а не 75 %."""
+    _user(test_db)
+    half = timedelta(days=3.5)
+    for i in range(1008):
+        test_db.add(GlucoseReading(user_id=UID, ts=NOW - timedelta(minutes=5 * (i + 1)), value=6.0))
+    for i in range(336):
+        test_db.add(GlucoseReading(user_id=UID, ts=NOW - half - timedelta(minutes=15 * (i + 1)), value=12.0))
+    test_db.commit()
+    c = _build(test_db).streams["glucose"]
+    assert c.extra["tir_pct"] == pytest.approx(50.0, abs=0.1)
+
+
+def test_glucose_from_future_ignored(test_db):
+    _user(test_db)
+    _cgm(test_db, 2016, lambda i: 5.5)
+    test_db.add(GlucoseReading(user_id=UID, ts=NOW + timedelta(days=30), value=20.0))
+    test_db.commit()
+    c = _build(test_db).streams["glucose"]
+    assert c.latest.value == 5.5 and c.extra["n"] == 2016 and c.extra["last_point_age_min"] == 1
 
 
 # ── Вес: W1, stale ───────────────────────────────────────────────────────────

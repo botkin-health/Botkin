@@ -29,7 +29,7 @@ from __future__ import annotations
 import csv
 import io
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 MGDL_TO_MMOL = 18.0182  # делитель mg/dL → mmol/L
@@ -37,6 +37,10 @@ MGDL_TO_MMOL = 18.0182  # делитель mg/dL → mmol/L
 # Record Type в экспорте LibreView
 _RT_HISTORIC = "0"  # авто-замер сенсора (каждые ~15 мин)
 _RT_SCAN = "1"  # ручной скан
+
+# Позже «сейчас» больше чем на 10 минут точек быть не может (то же, что
+# GLUCOSE_FUTURE_TOLERANCE в core/health/glucose_stats.py; модуль автономный).
+_FUTURE_TOLERANCE = timedelta(minutes=10)
 
 # Суффиксы времени, которые встречаются в Device Timestamp.
 _TIME_SUFFIXES = ("%H:%M", "%H:%M:%S", "%I:%M %p")
@@ -110,6 +114,20 @@ def _detect_day_first(raw_timestamps: list[str]) -> bool:
     return True
 
 
+def _order_is_provable(raw_timestamps: list[str]) -> bool:
+    """Есть ли дата, по которой порядок день/месяц однозначен (число больше 12)."""
+    for ts in raw_timestamps:
+        nums = re.findall(r"\d+", ts)
+        if len(nums) >= 2 and (int(nums[0]) > 12 or int(nums[1]) > 12):
+            return True
+    return False
+
+
+def _latest(raw_timestamps: list[str], day_first: bool, tz: ZoneInfo) -> datetime | None:
+    parsed = [p for p in (_parse_timestamp(t, day_first) for t in raw_timestamps) if p]
+    return max(parsed).replace(tzinfo=tz) if parsed else None
+
+
 def _parse_timestamp(raw: str, day_first: bool) -> datetime | None:
     """Распарсить наивный таймстамп LibreView. Возвращает naive datetime или None."""
     raw = raw.strip()
@@ -124,7 +142,7 @@ def _parse_timestamp(raw: str, day_first: bool) -> datetime | None:
     return None
 
 
-def parse_libreview_csv(content: str, tz: ZoneInfo) -> tuple[list[dict], dict]:
+def parse_libreview_csv(content: str, tz: ZoneInfo, now: datetime | None = None) -> tuple[list[dict], dict]:
     """Распарсить CSV-экспорт LibreView → (rows, meta).
 
     rows: [{"ts": aware UTC datetime, "value": mmol/L float, "trend": None, "raw": {...}}]
@@ -172,8 +190,16 @@ def parse_libreview_csv(content: str, tz: ZoneInfo) -> tuple[list[dict], dict]:
     # Сначала определить порядок день/месяц по всем таймстампам.
     raw_ts = [r[idx_ts] for r in data_rows if len(r) > idx_ts and r[idx_ts].strip()]
     day_first = _detect_day_first(raw_ts)
+    now = now or datetime.now(timezone.utc)
+    if day_first and not _order_is_provable(raw_ts):
+        # Все числа ≤12. Если «день-первым» уводит историю в будущее, а «месяц-первым»
+        # нет — это американская выгрузка. Сутки запаса — на спешащие часы и пояс.
+        as_day, as_month = _latest(raw_ts, True, tz), _latest(raw_ts, False, tz)
+        if as_day and as_month and as_day > now + timedelta(days=1) and as_month <= now + _FUTURE_TOLERANCE:
+            day_first = False
 
     rows: list[dict] = []
+    skipped_future = 0
     skipped_non_glucose = 0
     skipped_bad = 0
     for r in data_rows:
@@ -206,6 +232,9 @@ def parse_libreview_csv(content: str, tz: ZoneInfo) -> tuple[list[dict], dict]:
             skipped_bad += 1
             continue
         ts_utc = naive.replace(tzinfo=tz).astimezone(timezone.utc)
+        if ts_utc > now + _FUTURE_TOLERANCE:
+            skipped_future += 1
+            continue
 
         rows.append(
             {
@@ -228,6 +257,7 @@ def parse_libreview_csv(content: str, tz: ZoneInfo) -> tuple[list[dict], dict]:
         "glucose_points": len(deduped),
         "skipped_non_glucose": skipped_non_glucose,
         "skipped_bad": skipped_bad,
+        "skipped_future": skipped_future,
         "first_ts": deduped[0]["ts"].isoformat() if deduped else None,
         "last_ts": deduped[-1]["ts"].isoformat() if deduped else None,
     }

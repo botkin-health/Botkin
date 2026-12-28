@@ -856,6 +856,15 @@ async def _handle_libreview_csv(message: Message, msg: Message) -> bool:
         )
         return True
 
+    skipped_future = result.get("skipped_future", 0)
+    if result.get("glucose_points", 0) == 0 and skipped_future:
+        await processing.edit_text(
+            "⚠️ Все даты в файле получаются из будущего, поэтому ничего не загрузил. "
+            "Проверь дату и часовой пояс на устройстве и выгрузи файл ещё раз.",
+            parse_mode=None,
+        )
+        return True
+
     if result.get("glucose_points", 0) == 0:
         await processing.edit_text("В файле не нашёл точек глюкозы. Это точно выгрузка из LibreView?", parse_mode=None)
         return True
@@ -869,8 +878,10 @@ async def _handle_libreview_csv(message: Message, msg: Message) -> bool:
         f"✅ Загрузил историю глюкозы из LibreView.\n\n"
         f"Точек в файле: {total}\n"
         f"Новых добавлено: {inserted}\n"
-        f"Период: {first} — {last}\n\n"
-        f"Теперь могу анализировать эти дни — спрашивай про сахар за любой день и про реакцию на еду.",
+        f"Период: {first} — {last}\n"
+        + (f"Пропустил точек с датой из будущего: {skipped_future}\n" if skipped_future else "")
+        + "\n"
+        "Теперь могу анализировать эти дни — спрашивай про сахар за любой день и про реакцию на еду.",
         parse_mode=None,
     )
     logger.info(f"LibreView CSV импорт для {user_id}: {result}")
