@@ -15,7 +15,6 @@ graph TB
         ADM[⚙️ Admin dashboard<br/>botkin.health/admin/]
         HAE[🍎 Apple Health webhook]
         KB[(📂 Shared KB<br/>Google Drive)]
-        LKB[(📚 Longevity KB<br/>в репо GitHub)]
     end
 
     subgraph "Юзер"
@@ -41,7 +40,6 @@ graph TB
 
     BOT --> DB
     BOT --> KB
-    BOT --> LKB
     MA --> DB
     DSH --> DB
     DSH --> KB
@@ -50,7 +48,6 @@ graph TB
     CD <--> MCP
     MCP --> DB
     MCP --> KB
-    MCP --> LKB
     CD <--> LF
 ```
 
@@ -95,31 +92,20 @@ graph TB
 
 Эти файлы **никогда не попадают на сервер**. AI-агент юзера видит их только в личной сессии в Claude Desktop через локальный filesystem MCP. Owner не видит, бот не видит, другие юзеры не видят.
 
-### 📚 Общий longevity-KB (в репо, для всех)
-
-```
-docs/longevity_kb/
-  biomarkers/    ← ApoB, LDL, vitamin D, ferritin, ... — нормы и протоколы
-  protocols/     ← Attia Medicine 3.0, Sinclair, Levine PhenoAge, ...
-  medications/   ← Метформин, статины, GLP-1 agonists, ...
-  topics/        ← Сон, силовые, Zone 2, голодание, сауна, ...
-```
-
-Это **открытая база знаний** (нет персональных данных). Доступна в [GitHub репо](https://github.com/botkin-health/Botkin). AI-агент любого юзера может ссылаться на эти материалы в ответах.
-
 ## Три способа общения с системой
 
 ### 1. Через Telegram-бот (просто, для всех)
 
 Юзер пишет в бот фотку еды/голосом/текстом. Бот:
 - **Структурированное** («съел овсянку», фото тарелки, «принял креатин 5г», «АД 120/80») → парсит, пишет в БД, отвечает «записал ✓»
-- **Открытый вопрос** («как мне снизить ApoB?») → conversational agent: загружает твой профиль + последние данные + общий longevity KB → отвечает в чате
+- **Открытый вопрос** («как мне снизить ApoB?») → conversational agent: загружает твой профиль и последние данные → отвечает в чате
 
 ### 2. Через Mini-app (визуал, для всех)
 
-Кнопка в углу чата с ботом → открывается мини-приложение прямо в Telegram. Три вкладки:
+Кнопка «Дневник» в чате с ботом → мини-приложение прямо в Telegram. Четыре вкладки:
 - **Дневник** — что съел за день, графики БЖУ
 - **Добавки** — чек-лист утро/обед/вечер/ночь
+- **Состояние** — анализы вне нормы, сон, шаги, пульс, вес
 - **Настройки** — твой профиль, цели, список добавок
 
 ### 3. Через Claude Desktop (продвинуто, self-service)
@@ -139,7 +125,6 @@ docs/longevity_kb/
 | Apple Health / Garmin / Zepp | ✅ | ✅ | ✅ |
 | Shared Google Drive папка | ✅ если расшарено | ✅ | ✅ |
 | **Приватные файлы на маке юзера** | ❌ никогда | ❌ | ✅ через локальный MCP |
-| Longevity KB в репо | ✅ публично | ✅ | ✅ |
 
 Подробнее — в [Безопасность](./security.md).
 
@@ -152,10 +137,10 @@ docs/longevity_kb/
 | Dashboard | Python jinja → HTML, Chart.js |
 | MCP server | Python FastMCP |
 | База | PostgreSQL 15 в Docker |
-| LLM | Anthropic Claude Sonnet 5 (BotkinClaw, диалог) + Claude Sonnet 4.6 (парсинг еды) + OpenAI/Gemini Vision (фото еды) + OpenAI Whisper (голос) |
+| LLM | Claude Sonnet 5 (BotkinClaw, анализы) + Claude Sonnet 5.5 (еда) + GPT‑4o и Gemini (отдельные задачи с фото) + OpenAI Whisper (голос) |
 | Сервер | Hetzner CX22 (Berlin), Docker Compose, nginx reverse proxy |
 | Auth | HTTP Basic для admin, Bearer-токены для API/MCP/HAE |
-| KB pipeline | Google Drive Watch API + Claude Vision (OCR PDF/JPEG → JSON) |
+| Анализы | PDF или фото в чат → Claude → подтверждение → `blood_tests` |
 
 Полный код — открытый: [github.com/botkin-health/Botkin](https://github.com/botkin-health/Botkin).
 

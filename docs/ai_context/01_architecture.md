@@ -58,7 +58,7 @@
 6. Запускает единый FastAPI app из `webhook/apple_health.py` (`start_webhook_server()`).
 7. Устанавливает Bot Commands в Telegram menu и Menu Button (WebApp кнопка «Дневник»).
 
-**Команды бота, видимые пользователю:** `/start /day /week /vitamins /doc /share /profile /connect_mcp /agent_reset /feedback /help`. Другие (`/setup`, `/cache_stats`, `/burn`, `/connect_cgm`, `/status`, `/targets`, `/block /unblock /users` (админ), `/whoop`, `/meal_reminders`, `/report`, `/doctor_report`, `/health_token`) есть в коде, но не в menu — служебные/нишевые.
+**Команды бота, видимые пользователю:** `/start /day /week /vitamins /my_docs /share /profile /connect_mcp /agent_reset /feedback /help`. Другие (`/setup`, `/cache_stats`, `/burn`, `/connect_cgm`, `/status`, `/targets`, `/block /unblock /users` (админ), `/whoop`, `/meal_reminders`, `/report`, `/doctor_report`, `/health_token`) есть в коде, но не в menu — служебные/нишевые.
 
 ⚠️ **Регистрация открытая** (не whitelist из 3 семейных ID, как было раньше) — доступ регулирует `users.is_active` через `AuthMiddleware`, роль — `users.cohort` (`owner`/`family`/`early_user`/`external`).
 

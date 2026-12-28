@@ -1379,3 +1379,14 @@ def test_user_content_with_images_builds_blocks(tmp_path):
     assert content[0]["type"] == "image" and content[0]["source"]["media_type"] == "image/jpeg"
     assert content[-1] == {"type": "text", "text": "что со мной?"}
     assert _user_content_with_images("текст", None) == "текст"
+
+
+@pytest.mark.asyncio
+async def test_zip_without_command_goes_to_document_queue():
+    from handlers.photo import handle_document_image
+
+    message, state = AsyncMock(), AsyncMock()
+    message.document = MagicMock(mime_type="application/zip", file_name="Анализы.ZIP")
+    with patch("handlers.doc_upload.doc_received", new=AsyncMock()) as received:
+        await handle_document_image(message, album=None, state=state)
+    received.assert_awaited_once_with(message, state, album=[message], auto=True)

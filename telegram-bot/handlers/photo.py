@@ -997,6 +997,15 @@ async def handle_document_image(message: Message, album: list = None, state: FSM
     messages_to_process = album if album else [message]
     logger.info(f"📸 Получено {len(messages_to_process)} документов-изображений от пользователя {message.from_user.id}")
 
+    # ZIP (так Windows пакует группу файлов) разбирает очередь документов.
+    if state is not None and any(
+        m.document and (m.document.file_name or "").lower().endswith(".zip") for m in messages_to_process
+    ):
+        from handlers.doc_upload import doc_received
+
+        await doc_received(message, state, album=messages_to_process, auto=True)
+        return
+
     photo_paths = []
     has_pdf = False
     unsupported_names = []
@@ -1167,8 +1176,7 @@ async def handle_document_image(message: Message, album: list = None, state: FSM
                 await processing_msg.edit_text(
                     "📄 Похоже, это анализ или медицинское заключение — но сейчас я не смог "
                     "начать его сохранение в карту здоровья (техническая заминка).\n\n"
-                    "Показатели пока НЕ записаны. Пришли, пожалуйста, этот файл ещё раз, "
-                    "лучше командой /doc — так я точно сохраню его как надо."
+                    "Показатели пока НЕ записаны. Пришли, пожалуйста, этот файл ещё раз."
                 )
                 continue
 
@@ -1250,9 +1258,8 @@ async def handle_document_image(message: Message, album: list = None, state: FSM
             names = ", ".join(unsupported_names[:3])
             await message.answer(
                 f"📎 Получил файл ({names}), но такой формат пока не умею.\n"
-                "Поддерживаю: PDF, фото (JPG/PNG/HEIC) и CSV из LibreView.\n"
-                "Если это .doc/.docx — сохрани как PDF или пришли фото страниц. "
-                "Сохранить документ в историю здоровья — команда /doc."
+                "Поддерживаю: PDF, фото (JPG/PNG/HEIC), ZIP с ними и CSV из LibreView.\n"
+                "Если это .doc/.docx, сохрани как PDF или пришли фото страниц."
             )
         return
 

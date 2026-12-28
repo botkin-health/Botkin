@@ -43,7 +43,7 @@
 
 Выбери нужный → бот выдаст строку вида:
 ```
-pat_895655_a1b2c3d4e5f6...
+pat_123456_a1b2c3d4e5f6...
 ```
 
 Это **твой личный токен**. Не публикуй его.
@@ -52,7 +52,7 @@ pat_895655_a1b2c3d4e5f6...
 
 ### Шаг 2 — скачай коннектор
 
-Скачай файл `botkin-connector.mcpb` — найдёшь его в [Releases репозитория](https://github.com/botkin-health/Botkin/releases) или попроси Александра.
+Файл `botkin-connector.mcpb` пришлёт Александр: [@lyskovsky](https://t.me/lyskovsky).
 
 ### Шаг 3 — установи в Claude Desktop
 
@@ -87,7 +87,7 @@ Claude ответит с твоими данными. Если не работа
       "command": "python",
       "args": ["/path/to/scripts/mcp/botkin_pat_mcp.py"],
       "env": {
-        "BOTKIN_PAT": "pat_895655_a1b2c3d4...",
+        "BOTKIN_PAT": "pat_123456_a1b2c3d4...",
         "BOTKIN_API_BASE": "https://botkin.health"
       }
     }
@@ -103,7 +103,7 @@ Claude ответит с твоими данными. Если не работа
 
 ## Доступные инструменты
 
-После подключения Claude получает ~10 инструментов и сам решает когда их вызвать.
+После подключения Claude получает около 20 инструментов и сам решает, когда их вызвать. Основные:
 
 ### Чтение
 
@@ -116,6 +116,10 @@ Claude ответит с твоими данными. Если не работа
 | `get_recent_bp` | История давления |
 | `get_recent_workouts` | Последние тренировки |
 | `get_recent_biomarkers` | Биомаркеры из анализов |
+| `get_recent_sleep`, `get_daily_metrics` | Сон, шаги, пульс, HRV |
+| `get_recent_supplements` | Добавки и лекарства |
+| `get_glucose_stats` | Глюкоза |
+| `list_documents` | Сохранённые документы |
 | `botkin_api` | Escape-hatch: произвольный GET к любому `/api/agent/*` endpoint |
 
 ### Запись (только rw-токен)

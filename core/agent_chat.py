@@ -194,7 +194,7 @@ TOOLS: list[dict[str, Any]] = [
         "description": (
             "Ключи knowledge_base этого пользователя с type и count (схемы у людей разные: echocardiogram, "
             "mrt, cardio, current_medications…). Зови первым, если не уверен, под каким ключом лежит "
-            "обследование (ЭхоКГ, холтер, МРТ, операции, препараты, диагнозы). `documents` — файлы из /doc."
+            "обследование (ЭхоКГ, холтер, МРТ, операции, препараты, диагнозы). `documents` — присланные документы."
         ),
         "input_schema": _NO_ARGS,
     },
@@ -210,7 +210,7 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "list_documents",
         "description": (
-            "Все сохранённые документы профиля — анализы из /doc и прочее (полис, справка, визитка врача): "
+            "Все сохранённые документы профиля — присланные анализы и прочее (полис, справка, визитка врача): "
             "id, title, category, added_at, is_lab. Для «что у меня сохранено» и чтобы найти id для send_document."
         ),
         "input_schema": _NO_ARGS,
