@@ -16,6 +16,7 @@ make check
 ```
 
 `make check` runs the linter and unit tests. They use in-memory SQLite and fake keys: no `.env`, database or paid API calls.
+`make test-db` runs the database and end-to-end tests (needs Docker). See [testing](docs/testing.md) for what each level covers.
 To run the bot itself, follow [self-hosting](docs/self-hosting.md) with a separate test bot token.
 
 ## Make a change
@@ -23,7 +24,7 @@ To run the bot itself, follow [self-hosting](docs/self-hosting.md) with a separa
 1. For anything larger than a small fix, open an issue first and describe the user problem.
 2. Branch from `dev`. Pull requests go to `dev`; `main` is what runs in production.
 3. Add a test that fails without your change.
-4. Run `make check`.
+4. Run `make check` and, if you touched handlers or SQL, `make test-db`.
 5. Explain in the pull request what a user will notice and how you checked it.
 
 Issues labelled [good first issue](https://github.com/botkin-health/Botkin/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) are a good place to start.
