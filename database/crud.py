@@ -214,6 +214,18 @@ def reset_health_token(db: Session, telegram_id: int) -> str:
     return user.health_token
 
 
+def revoke_health_token(db: Session, telegram_id: int) -> bool:
+    """Отозвать ключ без выпуска нового. False — ключа и не было."""
+    user = get_user_by_telegram_id(db, telegram_id)
+    if not user:
+        raise ValueError(f"User {telegram_id} not found")
+    if not user.health_token:
+        return False
+    user.health_token = None
+    db.commit()
+    return True
+
+
 # ==================== PERSONAL ACCESS TOKEN (PAT) OPERATIONS ====================
 # Долгоживущие токены для MCP-коннектора Claude Desktop (#228). Пользователь сам
 # выпускает их в боте, коннектор меняет на короткоживущий JWT через /api/agent/exchange_pat_for_jwt.
