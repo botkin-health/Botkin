@@ -10,6 +10,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 # Add telegram-bot to path so handlers can be imported in tests
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "telegram-bot"))
+# tests/ — чтобы тесты могли импортировать support.*
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 # Dummy-ключи ДО импорта модулей, требующих env — pytest можно запускать без
 # ручных export'ов. setdefault не перетирает явно заданные значения.
@@ -55,6 +57,13 @@ def _no_dotenv(*_args, **_kwargs):
 
 dotenv.load_dotenv = _no_dotenv
 dotenv.main.load_dotenv = _no_dotenv
+
+# Прогон всего набора «как будто сегодня другой день»: BOTKIN_TEST_NOW="2027-01-01 12:00".
+# Включаем ДО импорта модулей проекта. Зачем — docs/testing.md, «Зависимость от даты».
+if os.environ.get("BOTKIN_TEST_NOW"):
+    from support.clock import shift_to  # noqa: E402
+
+    shift_to(os.environ["BOTKIN_TEST_NOW"])
 
 from database.models import Base  # noqa: E402
 

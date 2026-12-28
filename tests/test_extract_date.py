@@ -3,18 +3,21 @@
 Прецедент 30.05.2026: «Обед вчера: …» не распознавал дату → запись на сегодня.
 """
 
-import importlib.util
-import os
 from datetime import datetime, timedelta, timezone
 
+import pytest
+from handlers.text import extract_date_from_text
+from support.clock import freeze
 
 MSK = timezone(timedelta(hours=3))
 
-_path = os.path.join(os.path.dirname(__file__), "..", "telegram-bot", "handlers", "text.py")
-_spec = importlib.util.spec_from_file_location("tg_text_for_test", _path)
-_mod = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(_mod)
-extract_date_from_text = _mod.extract_date_from_text
+
+@pytest.fixture(autouse=True)
+def _fixed_today():
+    """Часы стоят: год у «29 января» зависит от сегодняшнего дня (дата не дальше
+    30 дней вперёд, иначе прошлый год), и с 30 декабря тесты падали бы сами."""
+    with freeze("2026-11-20 12:00"):
+        yield
 
 
 def _ago(days: int) -> str:
@@ -68,8 +71,6 @@ def test_no_date_returns_none():
 # Кейсы перенесены из tests/test_date_extraction.py (файл печатал ✅/❌ без
 # единого assert — физически не мог упасть; удалён при аудите 11.06.2026).
 
-import pytest  # noqa: E402
-
 
 @pytest.mark.parametrize(
     "text, expected_date, expected_clean",
@@ -87,6 +88,24 @@ def test_absolute_dates(text, expected_date, expected_clean):
     date_str, clean = extract_date_from_text(text)
     assert date_str == expected_date
     assert clean == expected_clean
+
+
+@pytest.mark.parametrize(
+    "today, text, expected_date",
+    [
+        ("2027-01-01 00:10", "вчера обед", "2026-12-31"),
+        ("2027-01-01 12:00", "позавчера обед", "2026-12-30"),
+        ("2027-01-01 12:00", "31 декабря ужин", "2026-12-31"),
+        ("2027-01-01 12:00", "31.12 ужин", "2026-12-31"),
+        ("2026-12-29 12:00", "29 января обед", "2026-01-29"),  # 31 день вперёд — это прошлый январь
+        ("2026-12-30 12:00", "29 января обед", "2027-01-29"),  # 30 дней — уже план на будущее
+        ("2027-03-01 12:00", "вчера обед", "2027-02-28"),
+        ("2028-03-01 12:00", "вчера обед", "2028-02-29"),
+    ],
+)
+def test_dates_around_year_and_month_boundary(today, text, expected_date):
+    with freeze(today):
+        assert extract_date_from_text(text)[0] == expected_date
 
 
 def test_english_yesterday():
