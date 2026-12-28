@@ -240,3 +240,20 @@ def test_known_pii_ids_absent_from_tracked_files():
                 offenders.append(f"{rel}:{lineno} — {', '.join(sorted(hits))}")
 
     assert not offenders, "Реальный telegram_id в трекаемых файлах (#303):\n" + "\n".join(offenders)
+
+
+# Картинки живут только там, где их смотрят глазами перед публикацией.
+IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp", ".heic", ".pdf")
+IMAGE_DIRS = ("docs/landing/assets/", "docs/user_guide/screenshots/", "docs/assets/")
+
+
+def test_no_images_or_pdfs_outside_docs():
+    """D. Графики и сканы не попадают в репозиторий вместе со скриптами.
+
+    Текстовые проверки выше не видят имён и анализов, нарисованных на картинке.
+    """
+    tracked = subprocess.run(
+        ["git", "ls-files"], cwd=REPO_ROOT, capture_output=True, text=True, check=True
+    ).stdout.splitlines()
+    stray = [p for p in tracked if p.lower().endswith(IMAGE_SUFFIXES) and not p.startswith(IMAGE_DIRS)]
+    assert not stray, f"Картинки и PDF вне docs — проверь на личные данные: {stray}"

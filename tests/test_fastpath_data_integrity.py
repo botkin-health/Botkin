@@ -177,3 +177,28 @@ def test_near_future_date_stays_this_year():
     ]
     date_str, _ = extract_date_from_text(f"У меня {target.day} {months[target.month - 1]} приём у врача", user_tz=tz)
     assert date_str == target.strftime("%Y-%m-%d")
+
+
+@pytest.mark.parametrize(
+    "now, text, expected",
+    [
+        ((2026, 12, 28), "2 января приём у врача", "2027-01-02"),
+        ((2026, 12, 28), "02.01 приём у врача", "2027-01-02"),
+        ((2027, 1, 2), "31 декабря ужин", "2026-12-31"),
+        ((2026, 12, 28), "15 марта анализ", "2026-03-15"),
+    ],
+)
+def test_year_is_resolved_across_new_year(monkeypatch, now, text, expected):
+    """На стыке годов дата без года не должна уезжать на год."""
+    from zoneinfo import ZoneInfo
+
+    import handlers.text as text_module
+
+    class FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(*now, 12, 0, tzinfo=tz)
+
+    monkeypatch.setattr(text_module, "datetime", FrozenDatetime)
+    date_str, _ = text_module.extract_date_from_text(text, user_tz=ZoneInfo("Europe/Moscow"))
+    assert date_str == expected

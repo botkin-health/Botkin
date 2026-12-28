@@ -526,6 +526,26 @@ def extract_meal_name(text: str, meal_time: str = None, user_tz=None) -> str:
 _FUTURE_DATE_WINDOW = timedelta(days=30)
 
 
+def _resolve_year(day: int, month: int, tz) -> datetime:
+    """Год для даты без года: последняя такая дата не дальше окна в будущее.
+
+    Считать надо и от следующего года: 28 декабря «2 января» — это через пять
+    дней, а не почти год назад. ValueError — если такой даты нет (31.02).
+    """
+    now = datetime.now(tz)
+    latest = now + _FUTURE_DATE_WINDOW
+    error = None
+    for year in (now.year + 1, now.year, now.year - 1):
+        try:
+            candidate = datetime(year, month, day, tzinfo=tz)
+        except ValueError as e:  # 29.02 есть не в каждом году
+            error = e
+            continue
+        if candidate <= latest:
+            return candidate
+    raise error or ValueError("нет подходящего года")
+
+
 def extract_date_from_text(text: str, user_tz=None) -> tuple[str, str]:
     """
     Извлекает дату "вчера" из начала текста.
@@ -582,13 +602,7 @@ def extract_date_from_text(text: str, user_tz=None) -> tuple[str, str]:
     if date_match:
         day, month = int(date_match.group(1)), int(date_match.group(2))
         try:
-            # Предполагаем текущий год. Если месяц больше текущего - значит прошлый год?
-            # Нет, просто текущий год для простоты, или умная логика
-            current_year = datetime.now(_tz).year
-            # Если дата в будущем (например, сегодня 01.02, а ввели 29.01) - это ок
-            target_date = datetime(current_year, month, day, tzinfo=_tz)
-            if target_date > datetime.now(_tz) + _FUTURE_DATE_WINDOW:
-                target_date = datetime(current_year - 1, month, day, tzinfo=_tz)
+            target_date = _resolve_year(day, month, _tz)
 
             date_str = target_date.strftime("%Y-%m-%d")
             clean_text = text[date_match.end() :].strip()
@@ -631,10 +645,7 @@ def extract_date_from_text(text: str, user_tz=None) -> tuple[str, str]:
 
         if month > 0:
             try:
-                current_year = datetime.now(_tz).year
-                target_date = datetime(current_year, month, day, tzinfo=_tz)
-                if target_date > datetime.now(_tz) + _FUTURE_DATE_WINDOW:
-                    target_date = datetime(current_year - 1, month, day, tzinfo=_tz)
+                target_date = _resolve_year(day, month, _tz)
 
                 date_str = target_date.strftime("%Y-%m-%d")
                 # Убираем всё до конца даты (включая само упоминание даты)
