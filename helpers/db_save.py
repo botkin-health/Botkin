@@ -375,6 +375,13 @@ def save_bp_to_db(
     if user_id is None:
         raise ValueError("save_bp_to_db: user_id is required")
 
+    from core.health.blood_pressure import is_plausible_bp
+
+    # Последний рубеж: вызывающий сам показывает человеку просьбу перепроверить.
+    if not is_plausible_bp(systolic, diastolic):
+        logger.warning("save_bp_to_db: неправдоподобный замер не записан (source=%s)", source)
+        return False
+
     if measured_at is None:
         measured_at = now_in_user_tz(user_id)
 

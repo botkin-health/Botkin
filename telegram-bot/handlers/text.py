@@ -10,6 +10,7 @@ import html
 import logging
 from datetime import datetime, timedelta
 
+from core.health.blood_pressure import bp_recheck_message, is_plausible_bp  # noqa: E402
 from core.infra.tz import get_user_tz  # noqa: E402
 
 from aiogram import Router, F
@@ -1027,7 +1028,9 @@ async def handle_text_message(message: Message, user_id: int, state: FSMContext,
         pulse_v = int(bp_match.group(3)) if bp_match.group(3) else None
         # Валидация: реалистичные границы. Иначе это не АД (может, размер обуви
         # «42/12» или что-то ещё). Систолика >= диастолики обязательно.
-        if (70 <= sys_v <= 250) and (40 <= dia_v <= 150) and (sys_v > dia_v):
+        # Нижние границы здесь строже общих: «60/40» без единого слова о давлении —
+        # чаще пропорция, такое решает LLM-роутер.
+        if is_plausible_bp(sys_v, dia_v) and sys_v >= 70 and dia_v >= 40:
             # Опциональное время «15:07» в тексте; дата — из «вчера/ДД.ММ»
             # (custom_date), иначе сегодня. Раньше дата терялась: «вчера 150/95»
             # ложился на сегодня.
@@ -1156,9 +1159,14 @@ async def handle_text_message(message: Message, user_id: int, state: FSMContext,
                 msg_type = "other"
         elif msg_type == "bp":
             _s, _d = data.get("systolic"), data.get("diastolic")
-            _bp_valid = bool(_s and _d and (70 <= _s <= 250) and (40 <= _d <= 150) and (_s > _d))
-            if _is_bp_range or _is_bp_past or not _bp_valid:
+            if _is_bp_range or _is_bp_past or not (_s and _d):
                 msg_type = "other"
+            elif not is_plausible_bp(_s, _d):
+                if _is_bp_question:
+                    msg_type = "other"  # «300 на 200 — такое бывает?» — это разговор, не замер
+                else:
+                    await processing_msg.edit_text(bp_recheck_message(_s, _d))
+                    return
 
         # Витамины: (1) action='metadata' — не приём, логировать нечего, шаблон
         # «не приём» терял уточнения пользователя (прецедент NS-1019: правка списка

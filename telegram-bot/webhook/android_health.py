@@ -21,6 +21,8 @@ from pydantic import BaseModel, Field
 
 from webhook.apple_health import app, verify_token  # регистрируем маршрут на тот же app
 
+from core.health.blood_pressure import is_plausible_bp
+
 logger = logging.getLogger(__name__)
 
 # ── Pydantic-схема: сырые записи Health Connect ──────────────────────────────
@@ -353,7 +355,11 @@ def _hc_aggregate_by_day(payload: HealthConnectPayload, user_tz) -> dict:
                 s["_bf_time"] = rec.time
 
     # ── blood_pressure: каждый замер отдельно ────────────────────────────────
+    bp_skipped = 0
     for rec in payload.blood_pressure or []:
+        if not is_plausible_bp(rec.systolic, rec.diastolic):
+            bp_skipped += 1
+            continue
         d = _to_local_date(rec.time, user_tz)
         if d:
             dt = _parse_utc(rec.time)
@@ -364,6 +370,8 @@ def _hc_aggregate_by_day(payload: HealthConnectPayload, user_tz) -> dict:
                     "measured_at": dt,
                 }
             )
+    if bp_skipped:
+        logger.warning("Health Connect: пропущено неправдоподобных замеров давления: %d", bp_skipped)
 
     # ── active_calories → raw_data (см. #525.2 — активные калории также пишутся
     # в колонку activity_log.active_calories в endpoint'е ниже, но не перетирая

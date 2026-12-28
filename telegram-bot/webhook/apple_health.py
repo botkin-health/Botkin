@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field, field_validator
 import uvicorn
 
 from bot_token import resolve_bot_token
+from core.health.blood_pressure import is_plausible_bp
 from core.health.hr_artifact import classify_hr_min
 
 logger = logging.getLogger(__name__)
@@ -412,7 +413,11 @@ async def receive_apple_health(
             saved.append(f"activity_log: steps={payload.steps}, HR={heart_rate}, dist={payload.distance_walking_km}km")
 
             # ── 2. blood_pressure_logs (BP в отдельную таблицу — не затирается Garmin) ──
-            if payload.blood_pressure_systolic and payload.blood_pressure_diastolic:
+            has_bp = payload.blood_pressure_systolic and payload.blood_pressure_diastolic
+            if has_bp and not is_plausible_bp(payload.blood_pressure_systolic, payload.blood_pressure_diastolic):
+                logger.warning("Apple Health: неправдоподобное давление за %s пропущено", record_date)
+                saved.append("BP: пропущено, цифры неправдоподобны")
+            elif has_bp:
                 from sqlalchemy import text as _text
 
                 measured_at = datetime.combine(record_date, datetime.min.time().replace(hour=8))
@@ -1270,8 +1275,14 @@ def _hae_bp_measurements(metrics: list[dict]) -> list[dict]:
             _put(sys_by_ts if name == "blood_pressure_systolic" else dia_by_ts, ts, qty)
 
     rows = []
+    skipped = 0
     for ts in sorted(set(sys_by_ts) & set(dia_by_ts)):
+        if not is_plausible_bp(sys_by_ts[ts], dia_by_ts[ts]):
+            skipped += 1
+            continue
         rows.append({"measured_at": ts, "systolic": sys_by_ts[ts], "diastolic": dia_by_ts[ts]})
+    if skipped:
+        logger.warning("HAE: пропущено неправдоподобных замеров давления: %d", skipped)
     return rows
 
 
@@ -1645,7 +1656,11 @@ async def receive_apple_health_v2(
                 f"activity (steps={payload.steps}, HR={heart_rate}, HRV={payload.hrv}, sleep={f'{payload.sleep_hours}h' if payload.sleep_hours is not None else 'None'})"
             )
 
-            if payload.blood_pressure_systolic and payload.blood_pressure_diastolic:
+            has_bp = payload.blood_pressure_systolic and payload.blood_pressure_diastolic
+            if has_bp and not is_plausible_bp(payload.blood_pressure_systolic, payload.blood_pressure_diastolic):
+                logger.warning("Apple Health: неправдоподобное давление за %s пропущено", record_date)
+                saved.append("BP: пропущено, цифры неправдоподобны")
+            elif has_bp:
                 measured_at = datetime.combine(record_date, datetime.min.time().replace(hour=8))
                 # Условная метка 08:00 — только если настоящих замеров за этот день
                 # нет. Иначе суточный агрегат встанет ещё одной строкой рядом с

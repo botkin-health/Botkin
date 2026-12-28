@@ -165,3 +165,26 @@ def test_other_users_scale_does_not_suppress(client, db):
     db.commit()
     assert _send_v2(client, 70.0).status_code == 200
     assert len(_rows(db)) == 1
+
+
+# ── Давление тех же каналов: опечатка датчика не попадает в журнал ───────────
+
+
+def _bp_v1(client, sys_v, dia_v):
+    body = {"date": D, "blood_pressure_systolic": sys_v, "blood_pressure_diastolic": dia_v}
+    return client.post("/apple_health", json=body, headers={"Authorization": "Bearer testtok"})
+
+
+def _bp_v2(client, sys_v, dia_v):
+    rec = {"date": f"{D} 00:00:00 +0300", "systolic": sys_v, "diastolic": dia_v}
+    body = {"data": {"metrics": [{"name": "blood_pressure", "units": "mmHg", "data": [rec]}]}}
+    return client.post("/apple_health_v2", json=body, headers={"Authorization": "Bearer testtok"})
+
+
+@pytest.mark.parametrize("send", [_bp_v1, _bp_v2], ids=["shortcut", "hae_daily"])
+@pytest.mark.parametrize("sys_v,dia_v,stored", [(120, 80, 1), (80, 120, 0), (300, 90, 0)])
+def test_implausible_daily_bp_not_stored(client, db, send, sys_v, dia_v, stored):
+    from database.models import BloodPressureLog
+
+    assert send(client, sys_v, dia_v).status_code == 200
+    assert db.query(BloodPressureLog).filter(BloodPressureLog.user_id == UID).count() == stored
