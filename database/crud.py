@@ -440,8 +440,12 @@ def create_nutrition_log(
     totals: Dict,
     photo_paths: Optional[List[str]] = None,
     status: str = "eaten",
+    commit: bool = True,
 ) -> NutritionLog:
-    """Create a new nutrition log entry"""
+    """Create a new nutrition log entry.
+
+    commit=False — только flush: границу транзакции решает вызывающий.
+    """
     log = NutritionLog(
         user_id=user_id,
         date=date,
@@ -453,6 +457,9 @@ def create_nutrition_log(
         status=status,
     )
     db.add(log)
+    if not commit:
+        db.flush()
+        return log
     db.commit()
     db.refresh(log)
     return log
@@ -828,11 +835,25 @@ def get_weight_stats(db: Session, user_id: int, days: int = 30) -> Dict:
 
 
 def create_supplement_log(
-    db: Session, user_id: int, date: date, time: Optional[time], supplement_name: str, dosage: Optional[str] = None
+    db: Session,
+    user_id: int,
+    date: date,
+    time: Optional[time],
+    supplement_name: str,
+    dosage: Optional[str] = None,
+    commit: bool = True,
 ) -> SupplementLog:
-    """Create a new supplement log entry"""
+    """Create a new supplement log entry.
+
+    commit=False — только flush: границу транзакции решает вызывающий.
+    """
+    # Колонка — VARCHAR(100), доза из расписания хранится без обрезки и может быть длиннее.
+    dosage = dosage[:100] if dosage else dosage
     log = SupplementLog(user_id=user_id, date=date, time=time, supplement_name=supplement_name, dosage=dosage)
     db.add(log)
+    if not commit:
+        db.flush()
+        return log
     db.commit()
     db.refresh(log)
     return log

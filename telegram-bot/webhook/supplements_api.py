@@ -182,10 +182,13 @@ async def take_supplement(
             time=now_msk,
             supplement_name=payload.name.strip(),
             dosage=dose,
+            commit=False,
         )
         # Auto-log nutritional supplements (psyllium → fiber, whey → protein, etc.)
         # so they show up in the daily food budget. Paired by (date, time).
-        mirror_supplement_to_nutrition(db, user_id, for_date, now_msk, payload.name)
+        # Одной транзакцией: сбой записи еды не оставляет отметку без калорий.
+        mirror_supplement_to_nutrition(db, user_id, for_date, now_msk, payload.name, commit=False)
+        db.commit()
         return {
             "status": "created",
             "log_id": log.id,
