@@ -38,7 +38,7 @@
 |---|---|
 | Выкладка | [DEPLOYMENT.md](DEPLOYMENT.md), [RELEASING.md](RELEASING.md) |
 | Сервер | [server.md](operations/server.md) |
-| Копии и восстановление | [BACKUP_GUIDE.md](BACKUP_GUIDE.md), [RESTORE_BACKUP.md](RESTORE_BACKUP.md) |
+| Копии и восстановление | [BACKUP_GUIDE.md](BACKUP_GUIDE.md), [BACKUP_GUIDE.md](BACKUP_GUIDE.md) |
 | Секреты | [secrets-and-tokens.md](operations/secrets-and-tokens.md) |
 | Сайт | [landing/README.md](landing/README.md) |
 

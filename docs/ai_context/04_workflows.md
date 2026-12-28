@@ -132,7 +132,7 @@ ssh root@116.203.213.137 "docker exec healthvault_postgres pg_dump -U healthvaul
 ls -t data/backups/healthvault_backup_*.sql | tail -n +8 | xargs rm -f
 ```
 
-**Восстановление** — `docs/RESTORE_BACKUP.md`.
+**Восстановление** — `docs/BACKUP_GUIDE.md`.
 
 ---
 
