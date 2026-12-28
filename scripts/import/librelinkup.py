@@ -22,11 +22,13 @@ API неофициальный (pylibrelinkup) — может меняться; 
 """
 
 import argparse
+import hashlib
 import os
 import sys
 import json
 import logging
 import threading
+import time
 from pathlib import Path
 
 import psycopg2
@@ -130,10 +132,11 @@ def collect_rows_with_retry() -> dict[str, list[dict]]:
 # но уже выданный токен качает данные. Поэтому храним токен на диске и переиспользуем —
 # логин становится редким событием (только если токена нет/протух). Спасает и от рестарта
 # контейнера, и от login-блока. См. #135.
-TOKEN_CACHE = ROOT / "data" / "cache" / "llu_token.json"
+CACHE_DIR = ROOT / "data" / "cache"
+TOKEN_CACHE = CACHE_DIR / "llu_token.json"
 # Backoff-состояние на диске — переживает перезапуск процесса/контейнера.
 # Формат: {"blocked_until_epoch": float, "fail_count": int}
-BACKOFF_CACHE = ROOT / "data" / "cache" / "llu_backoff.json"
+BACKOFF_CACHE = CACHE_DIR / "llu_backoff.json"
 
 
 # Cloudflare WAF на api-*.libreview.io временно банит запросы без User-Agent (выглядят как бот) →
@@ -233,8 +236,6 @@ _LOGIN_BACKOFF_DELAYS = [15 * 60, 30 * 60, 60 * 60, 120 * 60]  # секунды
 
 def _save_backoff(blocked_until_monotonic: float, fail_count: int) -> None:
     """Сохранить backoff-состояние на диск (wall-clock epoch вместо monotonic)."""
-    import time
-
     try:
         BACKOFF_CACHE.parent.mkdir(parents=True, exist_ok=True)
         epoch_offset = time.time() - time.monotonic()
@@ -247,8 +248,6 @@ def _save_backoff(blocked_until_monotonic: float, fail_count: int) -> None:
 
 def _load_backoff() -> None:
     """Восстановить backoff из диска при старте процесса. Мутирует глобальные переменные."""
-    import time
-
     global _login_blocked_until, _login_fail_count
     if not BACKOFF_CACHE.exists():
         return
@@ -290,8 +289,6 @@ def get_client():
     При сетевой ошибке / 476 выставляет экспоненциальный backoff (_login_blocked_until).
     Успешный логин сбрасывает счётчик ошибок.
     """
-    import time
-
     global _login_blocked_until, _login_fail_count
     client = _new_client()
     try:
@@ -322,8 +319,6 @@ def get_cached_client(reset: bool = False):
     Если логин недавно упал с 476/баном и cooldown ещё активен — кидает LoginOnCooldownError
     вместо сетевого вызова (чтобы не продлевать бан повторными запросами).
     """
-    import time
-
     global _cached_client
     with _cached_client_lock:
         if reset:
@@ -357,8 +352,10 @@ def fetch_patient_ids() -> list[str]:
 # регионов (RU/US/…) EU-follower не видит, под каждый регион нужен свой follower.
 # Задаются env LLU_FOLLOWERS (JSON-список; primary туда НЕ входит):
 #   LLU_FOLLOWERS='[{"region":"RU","email":"ru-follower@…","password":"…"}]'
-# У каждого extra-follower свой token-cache и свой backoff (ключ = регион), чтобы
-# 476/бан или протухший токен одного региона не влияли на другие.
+# Клиент, token-cache и backoff — свои у каждого АККАУНТА (ключ = регион + хеш
+# email): в одном регионе может быть несколько follower'ов, и общий ключ отдавал
+# второму клиента первого — его пациенты молча не загружались. Регион целиком
+# встаёт на паузу только при 476: это бан Cloudflare по IP, а не по аккаунту.
 
 _extra_clients: dict[str, object] = {}
 _extra_blocked_until: dict[str, float] = {}
@@ -557,14 +554,70 @@ def validate_follower(region: str, email: str, password: str) -> list[dict]:
     return out
 
 
-def _extra_token_cache(region: str) -> Path:
-    """Путь token-cache для региона (свой файл на регион, рядом с primary llu_token.json)."""
-    return ROOT / "data" / "cache" / f"llu_token_{region.lower()}.json"
+def _account_key(follower: dict) -> str:
+    """Ключ аккаунта для кэшей и имён файлов: 'RU_1a2b3c4d5e6f'. Email наружу не выходит."""
+    email = str(follower["email"]).strip().lower()
+    return f"{follower['region'].upper()}_{hashlib.sha256(email.encode()).hexdigest()[:12]}"
+
+
+def _extra_token_cache(follower: dict) -> Path:
+    """Token-cache аккаунта. Старый llu_token_<регион>.json намеренно не читаем:
+    чей в нём токен, определить нельзя; переход стоит одного логина на аккаунт."""
+    return CACHE_DIR / f"llu_token_{_account_key(follower).lower()}.json"
+
+
+def _extra_backoff_cache(key: str) -> Path:
+    """Файл паузы: key — ключ аккаунта или код региона (пауза при 476)."""
+    return CACHE_DIR / f"llu_backoff_{key.lower()}.json"
+
+
+def _extra_read_backoff(key: str) -> dict:
+    """{"blocked_until_epoch", "fail_count"} с диска; {} — нет или битый файл."""
+    try:
+        d = json.loads(_extra_backoff_cache(key).read_text())
+        return {"blocked_until_epoch": float(d["blocked_until_epoch"]), "fail_count": int(d["fail_count"])}
+    except FileNotFoundError:
+        return {}
+    except Exception as e:
+        logger.debug("extra[%s]: не прочитал backoff: %s", key, e)
+        return {}
+
+
+def _extra_cooldown_left(key: str) -> float:
+    """Секунд до следующего разрешённого логина: максимум из памяти и диска.
+
+    Диск обязателен: импорт запускается отдельным процессом по расписанию, и пауза
+    только в памяти означала бы повторный логин на каждом запуске.
+    """
+    in_memory = _extra_blocked_until.get(key, 0.0) - time.monotonic()
+    on_disk = _extra_read_backoff(key).get("blocked_until_epoch", 0.0) - time.time()
+    return max(in_memory, on_disk, 0.0)
+
+
+def _extra_register_failure(key: str) -> None:
+    """Следующая ступень паузы для ключа — в память и на диск."""
+    fails = max(_extra_fail_count.get(key, 0), _extra_read_backoff(key).get("fail_count", 0)) + 1
+    delay = _LOGIN_BACKOFF_DELAYS[min(fails - 1, len(_LOGIN_BACKOFF_DELAYS) - 1)]
+    _extra_fail_count[key] = fails
+    _extra_blocked_until[key] = time.monotonic() + delay
+    try:
+        path = _extra_backoff_cache(key)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"blocked_until_epoch": time.time() + delay, "fail_count": fails}))
+    except Exception as e:
+        logger.warning("extra[%s]: не сохранил backoff на диск: %s", key, e)
+    logger.warning("extra[%s] authenticate() упал (попытка %d) — cooldown %ds", key, fails, delay)
+
+
+def _extra_clear_failures(key: str) -> None:
+    _extra_fail_count.pop(key, None)
+    _extra_blocked_until.pop(key, None)
+    _extra_backoff_cache(key).unlink(missing_ok=True)
 
 
 def _extra_client_from_token(follower: dict):
     """Клиент extra-follower'а с токеном с диска (без логина). None — нет/битый токен."""
-    path = _extra_token_cache(follower["region"])
+    path = _extra_token_cache(follower)
     if not path.exists():
         return None
     try:
@@ -574,57 +627,54 @@ def _extra_client_from_token(follower: dict):
         client._set_account_id_hash(d["account_id_hash"])  # noqa: SLF001
         return client
     except Exception as e:
-        logger.debug("extra[%s]: не восстановил токен: %s", follower["region"], e)
+        logger.debug("extra[%s]: не восстановил токен: %s", _account_key(follower), e)
         return None
 
 
 def _extra_save_token(follower: dict, client) -> None:
-    path = _extra_token_cache(follower["region"])
+    path = _extra_token_cache(follower)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({"token": client.token, "account_id_hash": client.account_id_hash}))
         path.chmod(0o600)  # bearer-JWT мед-аккаунта — только владельцу
     except Exception as e:
-        logger.debug("extra[%s]: не сохранил токен: %s", follower["region"], e)
+        # Не debug: без файла каждый запуск импортёра будет логиниться заново.
+        logger.warning("extra[%s]: не сохранил токен: %s", _account_key(follower), e)
 
 
 def _get_extra_client(follower: dict, reset: bool = False):
-    """Клиент extra-follower'а: токен с диска → иначе логин с backoff (изолировано по региону).
+    """Клиент extra-follower'а: токен с диска → иначе логин с backoff (изолировано по аккаунту).
 
     Зеркалит get_cached_client для primary, но состояние (клиент/backoff/токен) — своё
-    на каждый регион, поэтому проблемы одного follower'а не трогают остальных.
+    на каждый аккаунт, поэтому проблемы одного follower'а не трогают остальных.
     """
-    import time
-
-    region = follower["region"]
+    key, region = _account_key(follower), follower["region"].upper()
     with _extra_lock:
         if reset:
-            _extra_clients.pop(region, None)
-            _extra_token_cache(region).unlink(missing_ok=True)
-        client = _extra_clients.get(region)
+            _extra_clients.pop(key, None)
+            _extra_token_cache(follower).unlink(missing_ok=True)
+        client = _extra_clients.get(key)
         if client is not None:
             return client
         from_disk = _extra_client_from_token(follower)
         if from_disk is not None:
-            _extra_clients[region] = from_disk
+            _extra_clients[key] = from_disk
             return from_disk
-        remaining = _extra_blocked_until.get(region, 0.0) - time.monotonic()
+        remaining = max(_extra_cooldown_left(key), _extra_cooldown_left(region))
         if remaining > 0:
             raise LoginOnCooldownError(retry_in=remaining)
         client = _new_client(follower)
         try:
             client.authenticate()
-        except Exception:
-            fc = _extra_fail_count.get(region, 0) + 1
-            _extra_fail_count[region] = fc
-            delay = _LOGIN_BACKOFF_DELAYS[min(fc - 1, len(_LOGIN_BACKOFF_DELAYS) - 1)]
-            _extra_blocked_until[region] = time.monotonic() + delay
-            logger.warning("extra[%s] authenticate() упал (попытка %d) — cooldown %ds", region, fc, delay)
+        except Exception as exc:
+            _extra_register_failure(key)
+            if "476" in str(exc):
+                _extra_register_failure(region)
             raise
-        _extra_fail_count[region] = 0
-        _extra_blocked_until[region] = 0.0
+        _extra_clear_failures(key)
+        _extra_clear_failures(region)
         _extra_save_token(follower, client)
-        _extra_clients[region] = client
+        _extra_clients[key] = client
         return client
 
 
