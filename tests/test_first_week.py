@@ -198,7 +198,7 @@ def test_reminds_once(person, test_db):
     assert _dispatch(test_db, 1)[0] == 0
     assert _dispatch(test_db, 2, dry=True)[0] == 1 and "reminded" not in person.state()
     n, text = _dispatch(test_db, 2)
-    assert n == 1 and "ещё два любых дня" in text
+    assert n == 1 and "осталось два любых дня" in text
     assert _dispatch(test_db, 3)[0] == 0
 
 

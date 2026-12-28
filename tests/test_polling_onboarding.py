@@ -120,7 +120,7 @@ async def test_next_day_only_on_stand(send, test_db, monkeypatch, route_system_s
     test_db.commit()
 
     assert "напоминание" not in module._next_day(UID)
-    assert "ещё два любых дня" in module._next_day(UID)
+    assert "осталось два любых дня" in module._next_day(UID)
     test_db.expire_all()
     assert test_db.query(NutritionLog).one().date == today - timedelta(days=2)
     assert test_db.get(User, UID).onboarding_data["first_week"]["days"] == [(today - timedelta(days=2)).isoformat()]

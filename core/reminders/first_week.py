@@ -112,8 +112,8 @@ def should_remind(state: dict, now_local: datetime) -> bool:
 
 
 def remind_text(state: dict) -> str:
-    left = "ещё один любой день" if len(state["days"]) == GOAL - 1 else "ещё два любых дня"
+    left = "остался один любой день" if len(state["days"]) == GOAL - 1 else "осталось два любых дня"
     return (
-        f"До личного разбора питания осталось записать еду в {left}. "
+        f"До личного разбора питания {left} с записями. "
         "Пришли фото или напиши, что было сегодня. Больше напоминать не буду."
     )
