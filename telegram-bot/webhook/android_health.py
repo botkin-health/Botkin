@@ -636,7 +636,12 @@ async def receive_android_health(
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
     from database import SessionLocal
-    from database.crud import create_or_update_activity, get_activity_by_date, get_user_by_health_token
+    from database.crud import (
+        create_or_update_activity,
+        get_activity_by_date,
+        get_user_by_health_token,
+        upsert_conventional_weight,
+    )
     from sqlalchemy import text as _text
 
     from webhook.apple_health import _insert_new_workouts
@@ -766,29 +771,21 @@ async def receive_android_health(
 
             # ── 3. weights — последний за день, фильтр >30 кг ─────────────────
             if agg.get("weight_kg"):
-                # Берём полдень дня как timestamp (у HC нет точного времени в agg)
-                # В реальном замере время из weight_records уже учтено агрегатором
+                # Условный полдень UTC: время замера агрегатор не отдаёт. Менять ключ
+                # нельзя без чистки уже сохранённых строк — иначе они задвоятся.
                 from datetime import time as _time
 
-                weight_ts = datetime.combine(record_date, _time(12, 0), tzinfo=timezone.utc)
-                db.execute(
-                    _text(
-                        """INSERT INTO weights
-                           (user_id, measured_at, weight, body_fat, source)
-                           VALUES (:uid, :ts, :w, :bf, 'health_connect')
-                           ON CONFLICT (user_id, measured_at) DO UPDATE
-                             SET weight = EXCLUDED.weight,
-                                 body_fat = EXCLUDED.body_fat,
-                                 source = EXCLUDED.source"""
-                    ),
-                    {
-                        "uid": target_user_id,
-                        "ts": weight_ts,
-                        "w": agg["weight_kg"],
-                        "bf": agg.get("body_fat_pct"),
-                    },
+                weight_result = upsert_conventional_weight(
+                    db,
+                    user_id=target_user_id,
+                    measured_at=datetime.combine(record_date, _time(12, 0), tzinfo=timezone.utc),
+                    local_day=record_date,
+                    user_tz=user_tz,
+                    weight=agg["weight_kg"],
+                    body_fat=agg.get("body_fat_pct"),
+                    source="health_connect",
                 )
-                saved.append(f"weight {agg['weight_kg']}kg")
+                saved.append(f"weight {agg['weight_kg']}kg ({weight_result})")
 
             details.append({"date": d.isoformat(), "saved": saved})
 
