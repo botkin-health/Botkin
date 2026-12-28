@@ -153,7 +153,7 @@ ssh root@116.203.213.137 "docker restart healthvault_bot"
 ssh root@116.203.213.137 "docker exec healthvault_postgres psql -U healthvault -d healthvault"
 
 # Диагностика общего состояния
-./scripts/util/diagnose_server.sh root@116.203.213.137
+./scripts/util/diagnose_server.sh 116.203.213.137
 ```
 
 ### Синк данных здоровья
