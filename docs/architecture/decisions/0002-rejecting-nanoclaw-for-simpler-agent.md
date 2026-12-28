@@ -52,12 +52,7 @@
 
 ### Судьба `@BotkinAgent_bot`
 
-Открытый вопрос. Варианты:
-1. Переиспользовать как «второй бот» для BotkinClaw-агента (тогда два бота снова, обратно к минусу).
-2. Revoke в BotFather, AI-врач живёт внутри `@Botkin_md_bot` как ещё один handler.
-3. Оставить токен в 1Password «про запас» (без активной интеграции).
-
-Рекомендация — **(2)** для папы/мамы (один бот), но финальное решение — за Alex когда будет начат BotkinClaw.
+**Решено 29.12.2026:** бот удалён в BotFather. AI-врач живёт внутри `@Botkin_md_bot`, отдельный бот для него не нужен. Ботов у проекта два: `@Botkin_md_bot` (прод) и `@botkin_dev_bot` (дев).
 
 ## Почему не «нужно было сделать сразу BotkinClaw, не тратить 2 дня на NanoClaw»
 
@@ -69,5 +64,5 @@
 ## Что дальше
 
 - TODO: SPEC для BotkinClaw (handler-структура, история в БД, конфликты с уже-running aiogram-handlers, rate-limit Claude API)
-- TODO: решить судьбу `@BotkinAgent_bot`
+- ~~Решить судьбу `@BotkinAgent_bot`~~ — удалён 29.12.2026
 - TODO: обновить `users.agent_system_prompt` (убрать упоминания «NanoClaw» / «@BotkinAgent_bot»)
