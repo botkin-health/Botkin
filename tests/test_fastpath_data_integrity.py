@@ -266,3 +266,64 @@ async def test_fraction_portion_reaches_food_parser():
     assert analyze.call_args.kwargs["text"] == "1/2 банана"
     assert "date" not in state_manager.get_state(str(uid)).data
     state_manager.clear_state(str(uid))
+
+
+# ── Фото тонометра с датой в подписи ─────────────────────────────────────────
+
+
+async def _tonometer_photo(tmp_path, uid, caption, time_str, via_description):
+    from handlers.photo import handle_description, process_photos_list
+    from services.state import state_manager
+    from services.state_helpers import create_photo_state
+
+    state_manager.clear_state(str(uid))
+    photo = tmp_path / "t.jpg"
+    photo.write_bytes(b"\xff\xd8\xff\xe0")
+    card = AsyncMock()
+    card.message_id = 1
+    msg = _msg(uid, None)
+    msg.caption, msg.media_group_id, msg.photo = caption, None, [MagicMock(file_id="f")]
+    msg.answer = AsyncMock(return_value=card)
+    bp = {"systolic": 150, "diastolic": 95, "pulse": 70, "measured_at_time": time_str}
+    save_bp = MagicMock(return_value=True)
+    with (
+        patch("core.vision.ocr_weight.parse_weight_screenshot", return_value=None),
+        patch(LLM_ANALYZE, return_value={"type": "bp", "data": bp}),
+        patch(SAVE_BP, save_bp),
+    ):
+        if via_description:
+            state_manager.set_state(
+                str(uid), create_photo_state(user_id=str(uid), photo_paths=[photo], photo_file_ids=["f"])
+            )
+            await handle_description(msg, caption, processing_message=card)
+        else:
+            await process_photos_list(msg, [photo])
+    state_manager.clear_state(str(uid))
+    return save_bp.call_args.kwargs["measured_at"], card.edit_text.call_args.args[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("via_description", [False, True])
+async def test_tonometer_photo_uses_date_from_caption(tmp_path, via_description):
+    uid = 100212
+    at, reply = await _tonometer_photo(tmp_path, uid, "вчера в 08:00", "08:00", via_description)
+    assert at.strftime("%Y-%m-%d %H:%M") == f"{_yesterday(uid)} 08:00"
+    assert f"за {at.strftime('%d.%m')}" in reply
+
+    at, _ = await _tonometer_photo(tmp_path, uid, "вчера давление", None, via_description)
+    assert at.strftime("%Y-%m-%d") == _yesterday(uid)
+
+    at, _ = await _tonometer_photo(tmp_path, uid, "12.11 давление", None, via_description)
+    assert at.strftime("%m-%d") == "11-12"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("via_description", [False, True])
+async def test_tonometer_photo_without_date_stays_today(tmp_path, via_description):
+    from core.infra.tz import now_in_user_tz
+
+    uid = 100213
+    at, _ = await _tonometer_photo(tmp_path, uid, "давление", None, via_description)
+    assert at is None  # save_bp_to_db сам возьмёт «сейчас»
+    at, _ = await _tonometer_photo(tmp_path, uid, "давление", "00:01", via_description)
+    assert at.strftime("%Y-%m-%d %H:%M") == now_in_user_tz(uid).strftime("%Y-%m-%d 00:01")

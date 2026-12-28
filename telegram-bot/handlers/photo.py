@@ -362,21 +362,23 @@ async def process_photos_list(
             data = router_result.get("data", {})
             sys_v, dia_v, pulse_v = data.get("systolic"), data.get("diastolic"), data.get("pulse")
             if sys_v and dia_v and (70 <= sys_v <= 250) and (40 <= dia_v <= 150) and (sys_v > dia_v):
-                from helpers.db_save import save_bp_to_db
+                from helpers.db_save import save_bp_to_db, user_measured_at
 
                 telegram_user_id = int(message.from_user.id)
-                # Опциональное время из текста ("в 15:07" → 15:07 МСК сегодня)
-                measured_at = None
+                # Дата — из подписи («вчера», «12.11»), как в тексте; время — из ответа роутера.
+                from handlers.text import extract_date_from_text
+
+                bp_date, _ = extract_date_from_text(caption or "", user_tz=now_in_user_tz(telegram_user_id).tzinfo)
+                hh = mm = None
                 time_str = data.get("measured_at_time")
                 if time_str and ":" in time_str:
                     try:
                         hh, mm = map(int, time_str.split(":")[:2])
-                        if 0 <= hh <= 23 and 0 <= mm <= 59:
-                            # ВАЖНО: now_in_user_tz — модульный импорт; НЕ импортировать его локально в
-                            # функции (иначе UnboundLocalError на всей функции, см. историю text.py af71067).
-                            measured_at = now_in_user_tz(user_id).replace(hour=hh, minute=mm, second=0, microsecond=0)
                     except (ValueError, IndexError):
-                        pass
+                        hh = mm = None
+                has_time = hh is not None and 0 <= hh <= 23 and 0 <= mm <= 59
+                measured_at = user_measured_at(telegram_user_id, bp_date, hh, mm) if (has_time or bp_date) else None
+                date_part = f" за {measured_at.strftime('%d.%m')}" if bp_date else ""
 
                 saved = save_bp_to_db(
                     systolic=sys_v,
@@ -390,7 +392,7 @@ async def process_photos_list(
                     pulse_part = f" пульс {pulse_v}" if pulse_v else ""
                     time_part = f" в {time_str}" if time_str else ""
                     await processing_msg.edit_text(
-                        f"🩺 <b>АД:</b> {sys_v}/{dia_v}{pulse_part}{time_part}\n✅ Записано",
+                        f"🩺 <b>АД:</b> {sys_v}/{dia_v}{pulse_part}{date_part}{time_part}\n✅ Записано",
                         parse_mode="HTML",
                     )
                 else:
@@ -1594,22 +1596,21 @@ async def handle_description(
             data = router_result.get("data", {})
             sys_v, dia_v, pulse_v = data.get("systolic"), data.get("diastolic"), data.get("pulse")
             if sys_v and dia_v and (70 <= sys_v <= 250) and (40 <= dia_v <= 150) and (sys_v > dia_v):
-                from helpers.db_save import save_bp_to_db
+                from helpers.db_save import save_bp_to_db, user_measured_at
 
                 telegram_user_id = int(message.from_user.id)
-                measured_at = None
+                hh = mm = None
                 time_str = data.get("measured_at_time")
                 if time_str and ":" in time_str:
                     try:
                         hh, mm = map(int, time_str.split(":")[:2])
-                        if 0 <= hh <= 23 and 0 <= mm <= 59:
-                            # ВАЖНО: now_in_user_tz — модульный импорт; НЕ импортировать его локально в
-                            # функции (иначе UnboundLocalError на всей функции, см. историю text.py af71067).
-                            measured_at = now_in_user_tz(telegram_user_id).replace(
-                                hour=hh, minute=mm, second=0, microsecond=0
-                            )
                     except (ValueError, IndexError):
-                        pass
+                        hh = mm = None
+                has_time = hh is not None and 0 <= hh <= 23 and 0 <= mm <= 59
+                measured_at = (
+                    user_measured_at(telegram_user_id, custom_date, hh, mm) if (has_time or custom_date) else None
+                )
+                date_part = f" за {measured_at.strftime('%d.%m')}" if custom_date else ""
 
                 saved = save_bp_to_db(
                     systolic=sys_v,
@@ -1623,7 +1624,7 @@ async def handle_description(
                 time_part = f" в {time_str}" if time_str else ""
                 status = "✅ Записано" if saved else "⚠️ Ошибка записи"
                 await processing_message.edit_text(
-                    f"🩺 <b>АД:</b> {sys_v}/{dia_v}{pulse_part}{time_part}\n{status}",
+                    f"🩺 <b>АД:</b> {sys_v}/{dia_v}{pulse_part}{date_part}{time_part}\n{status}",
                     parse_mode="HTML",
                 )
                 state_manager.clear_state(user_id)
