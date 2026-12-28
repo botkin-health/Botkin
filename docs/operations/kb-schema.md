@@ -33,7 +33,7 @@
 
 | Дата | Что было | Что стало |
 |---|---|---|
-| 2026-05-18 | KB Андрея использовал `markers`, KB остальных — `values`. `kb_to_blood_tests.py` был «tolerant reader» с fallback | Андреев KB мигрирован на `values` (20 записей). Fallback убран. Скрипт падает с ValueError, если встречает `markers`. |
+| 2026-05-18 | Одна из KB использовала `markers`, KB остальных — `values`. `kb_to_blood_tests.py` был «tolerant reader» с fallback | Она мигрирована на `values` (20 записей). Fallback убран. Скрипт падает с ValueError, если встречает `markers`. |
 
 ## Проверить инвариант локально
 

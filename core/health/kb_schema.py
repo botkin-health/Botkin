@@ -147,7 +147,7 @@ CANONICAL: dict[str, CanonicalMarker] = {
         "%", {"neutrophils_percent": 1, "neutrophils_seg": 1, "neutrophils_seg_pct": 1, "neut_pct": 1}
     ),
     # bare "neutrophils" у Александра = абс. число (×10⁹/л) — НЕ алиас.
-    # neut_pct (К+31, Андрей) = общий % нейтрофилов (сегменто+палочко) — это %, безопасный алиас.
+    # neut_pct (К+31) = общий % нейтрофилов (сегменто+палочко) — это %, безопасный алиас.
     "monocytes": CanonicalMarker(
         "%", {"monocytes": 1, "monocytes_percent": 1, "monocytes_rel": 1, "monocytes_pct": 1, "mon_pct": 1}
     ),

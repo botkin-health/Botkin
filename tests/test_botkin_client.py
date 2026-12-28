@@ -128,7 +128,7 @@ def test_403_raises_auth_error():
 
 
 def test_400_error_carries_server_detail():
-    # Ника: get_recent_meals(days=180) → голый «400», лимит пришлось угадывать перебором.
+    # get_recent_meals(days=180) → голый «400», лимит пришлось угадывать перебором.
     c = _client([JWT_OK, FakeResponse(400, {"detail": "days must be between 1 and 90"})])
     with pytest.raises(bc.BotkinAPIError) as ei:
         c.get("/api/agent/recent_meals", days=180)

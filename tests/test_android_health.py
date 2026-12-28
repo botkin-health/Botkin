@@ -171,7 +171,7 @@ def test_steps_19_utc_is_today_msk():
 def test_bp_each_record_separate():
     """
     Blood pressure: каждый замер отдельная строка, не агрегируется.
-    У папы до 10 замеров в день — все нужны.
+    Бывает до 10 замеров в день — все нужны.
     """
     payload = make_payload(
         blood_pressure=[
@@ -421,7 +421,7 @@ def test_distance_km_converted():
 def test_full_mock_payload():
     """
     Полный мок-payload — проверяем что все поля агрегируются корректно.
-    Симулируем типичный день папы на Samsung.
+    Симулируем типичный день на Samsung.
     """
     payload = make_payload(
         steps=[

@@ -505,7 +505,7 @@ class TestFoodProcessorIntegration:
 
     def test_single_item_totals_consistent_with_computed(self):
         """
-        Регрессия (Ника): «3 ст.л. фасоли» — в карточке 45г 14 ккал, Итого 150 ккал.
+        Регрессия: «3 ст.л. фасоли» — в карточке 45г 14 ккал, Итого 150 ккал.
         total_nutrition от LLM не должен подменять итог, если сильно расходится с суммой по позициям.
         """
         from unittest.mock import patch

@@ -88,8 +88,8 @@ graph TB
 
 Приватные файлы лежат **только на маке юзера**:
 ```
-~/CBT-journal/         ← КПТ-дневник (Олег)
-~/Private-Health/      ← intimate notes (Ника)
+~/CBT-journal/         ← КПТ-дневник
+~/Private-Health/      ← intimate notes
 ~/somewhere/           ← у каждого своё место
 ```
 
