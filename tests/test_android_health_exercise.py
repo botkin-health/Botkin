@@ -250,3 +250,18 @@ def test_exercise_only_payload_still_inserts_workout():
         assert rows[0][0] == "бег"
     finally:
         _database.SessionLocal = orig_session_local
+
+
+# ── Дата тренировки — местная, а не UTC ──────────────────────────────────────
+
+
+def test_exercise_date_uses_user_timezone():
+    """22:30 UTC — в Москве уже 01:30 следующего дня: шаги и тренировка в одном дне."""
+    from zoneinfo import ZoneInfo
+
+    rec = {"type": "56", "start_time": "2026-07-01T22:30:00Z", "end_time": "2026-07-01T23:10:00Z"}
+    (msk,) = _hc_exercise_to_rows([rec], USER, ZoneInfo("Europe/Moscow"))
+    (la,) = _hc_exercise_to_rows([rec], USER, ZoneInfo("America/Los_Angeles"))
+    assert msk["date"] == "2026-07-02"
+    assert la["date"] == "2026-07-01"
+    assert msk["source"] == la["source"]  # ключ дедупа от пояса не зависит

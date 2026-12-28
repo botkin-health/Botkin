@@ -519,7 +519,7 @@ def _hc_exercise_type_name(code: str) -> str:
     return f"тренировка (код {code})"
 
 
-def _hc_exercise_to_rows(exercise: list, user_id: int) -> list:
+def _hc_exercise_to_rows(exercise: list, user_id: int, user_tz=timezone.utc) -> list:
     """`exercise[]` (ExerciseSessionRecord, сырые dict) → строки таблицы `workouts`.
 
     Повторяет паттерн `_hae_workouts_to_rows` (apple_health.py): невалидные
@@ -528,6 +528,9 @@ def _hc_exercise_to_rows(exercise: list, user_id: int) -> list:
     пере-синке: повтор не должен плодить дубли до реальной вставки в БД,
     где дедуп окончательно решает `_insert_new_workouts` по UNIQUE(user_id,
     start_time)).
+
+    Дата — местная (`user_tz`), как у шагов и сна: иначе тренировка в 01:30 по
+    Москве уезжала на вчера.
     """
     rows = []
     for rec in exercise or []:
@@ -550,7 +553,7 @@ def _hc_exercise_to_rows(exercise: list, user_id: int) -> list:
         rows.append(
             {
                 "user_id": user_id,
-                "date": start_dt.date().isoformat(),
+                "date": start_dt.astimezone(user_tz).date().isoformat(),
                 "workout_type": workout_type,
                 "duration_minutes": duration_min,
                 "start_time": start_dt,
@@ -794,7 +797,9 @@ async def receive_android_health(
         # отдельно от daily. Дедуп/защита чужого источника — _insert_new_workouts
         # (тот же паттерн, что и HAE-тренировки в apple_health.py).
         workouts_inserted = 0
-        exercise_rows = _hc_exercise_to_rows([rec.model_dump() for rec in (payload.exercise or [])], target_user_id)
+        exercise_rows = _hc_exercise_to_rows(
+            [rec.model_dump() for rec in (payload.exercise or [])], target_user_id, user_tz
+        )
         if exercise_rows:
             workouts_inserted = _insert_new_workouts(db, target_user_id, exercise_rows)
 
