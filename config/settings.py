@@ -111,5 +111,20 @@ def public_base_url() -> str:
     return os.getenv("BOTKIN_PUBLIC_URL", "https://botkin.health").rstrip("/")
 
 
+def telegram_webhook_url() -> Optional[str]:
+    """Адрес, на который Telegram шлёт обновления, или None (тогда бот работает polling'ом).
+
+    TELEGRAM_WEBHOOK_URL, а если он пуст — BOTKIN_PUBLIC_URL + /telegram/webhook.
+    Дефолта нет намеренно (в отличие от public_base_url): иначе чужая установка
+    регистрировала бы webhook на сервере автора.
+    """
+    explicit = os.getenv("TELEGRAM_WEBHOOK_URL")
+    if explicit:
+        return explicit
+    public_url = (os.getenv("BOTKIN_PUBLIC_URL") or "").rstrip("/")
+    # Telegram принимает webhook только по https.
+    return f"{public_url}/telegram/webhook" if public_url.startswith("https://") else None
+
+
 # Backward compatibility: allow importing directly
-__all__ = ["Settings", "get_settings", "public_base_url"]
+__all__ = ["Settings", "get_settings", "public_base_url", "telegram_webhook_url"]

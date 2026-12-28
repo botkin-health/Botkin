@@ -24,6 +24,7 @@ import os
 from core._version import __version__
 from bot_token import resolve_bot_token
 from config.settings import public_base_url
+from telegram_updates import setup_updates
 
 # Загружаем переменные окружения
 load_dotenv(override=True)
@@ -35,8 +36,8 @@ class ConsoleFilter(logging.Filter):
     """Фильтр для консоли: только свои логи и ошибки"""
 
     def filter(self, record):
-        # Пропускаем свои логи (main, handlers.*, services.*)
-        if record.name == "__main__" or record.name.startswith(("handlers.", "services.")):
+        # Пропускаем свои логи (main, telegram_updates, handlers.*, services.*)
+        if record.name in ("__main__", "telegram_updates") or record.name.startswith(("handlers.", "services.")):
             return True
         # Пропускаем предупреждения и ошибки ото всех
         return record.levelno >= logging.WARNING
@@ -470,60 +471,19 @@ async def main():
     except Exception as e:
         logger.error(f"❌ Не удалось установить menu button: {e}")
 
-    # Регистрируем webhook у Telegram. Идемпотентно: ставим только если
-    # текущий URL отличается. Без этого после смены TELEGRAM_BOT_TOKEN
-    # (или первого деплоя) Telegram не знает куда слать апдейты — сообщения
-    # копятся в очереди и бот «молчит». Прецедент: 12.05.2026 при свитче
-    # @HealthVault_bot → @Botkin_md_bot webhook не зарегистрировали вручную.
-    # Дев-стенд без публичного TLS-эндпойнта: Telegram-апдейты тянем polling'ом,
-    # но FastAPI-сервер (/health, дашборд, /api/agent) ВСЁ РАВНО поднимаем —
-    # поэтому отключаем только webhook-регистрацию, а не сервер целиком.
-    # Включается переменной BOTKIN_FORCE_POLLING=1 (см. docker-compose.dev.yml).
-    force_polling = os.getenv("BOTKIN_FORCE_POLLING") == "1"
-
-    # Дефолт переведён на botkin.health (#387, вывод legacy-домена orangegate).
-    # Переезд состоялся: nginx на botkin.health отдаёт /telegram/webhook, прод
-    # держит TELEGRAM_WEBHOOK_URL=https://botkin.health/telegram/webhook явно в .env.
-    webhook_url = os.getenv("TELEGRAM_WEBHOOK_URL", "https://botkin.health/telegram/webhook")
-    if webhook_enabled and not force_polling and webhook_url:
-        try:
-            info = await bot.get_webhook_info()
-            if info.url != webhook_url:
-                # secret_token ОБЯЗАТЕЛЕН: без него set_webhook сбрасывает секрет на
-                # стороне Telegram, а /telegram/webhook продолжает требовать
-                # TELEGRAM_WEBHOOK_SECRET → все апдейты получают 403 "Invalid webhook
-                # secret". Прецедент #387 (24.08.2026): смена URL при выводе
-                # health.orangegate.cc уронила приём сообщений на ~2 минуты, пока не
-                # переустановили webhook вручную через Telegram API с secret_token.
-                await bot.set_webhook(
-                    url=webhook_url,
-                    secret_token=os.getenv("TELEGRAM_WEBHOOK_SECRET") or None,
-                    allowed_updates=["message", "callback_query"],
-                )
-                logger.info(f"✅ Webhook зарегистрирован: {webhook_url}")
-            else:
-                logger.info(f"✅ Webhook уже актуален: {webhook_url}")
-        except Exception as e:
-            logger.error(f"❌ Не удалось установить webhook: {e}")
-    elif force_polling:
-        # polling и webhook у Telegram взаимоисключающи — снимаем webhook,
-        # иначе getUpdates вернёт 409 и дев-бот «молчит».
-        try:
-            await bot.delete_webhook(drop_pending_updates=False)
-            logger.info("⚙️ BOTKIN_FORCE_POLLING=1 — webhook снят, Telegram через polling")
-        except Exception as e:
-            logger.error(f"❌ Не удалось снять webhook: {e}")
+    # Webhook или polling — решает telegram_updates.setup_updates (адрес из .env, без дефолта).
+    use_polling = await setup_updates(bot, webhook_enabled=webhook_enabled)
 
     # Запуск: FastAPI-сервер (/telegram/webhook + /apple_health + /webapp + /api/agent
     # + дашборд) и/или polling. В проде — только сервер (webhook). На дев-стенде —
-    # сервер И polling одновременно (force_polling): сервер нужен для /health,
+    # сервер И polling одновременно (use_polling): сервер нужен для /health,
     # дашборда и agent-tools, а апдейты Telegram тянутся polling'ом без публичного TLS.
     try:
         tasks = []
         if webhook_enabled:
             logger.info("🌐 Запуск webhook-сервера на порту 8081...")
             tasks.append(start_webhook_server())
-        if force_polling or not webhook_enabled:
+        if use_polling:
             logger.info("📡 Запуск polling...")
             tasks.append(dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types()))
         await asyncio.gather(*tasks)

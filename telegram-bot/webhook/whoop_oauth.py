@@ -31,6 +31,8 @@ import requests
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import HTMLResponse, RedirectResponse
 
+from config.settings import public_base_url
+
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/whoop", tags=["whoop"])
@@ -52,12 +54,8 @@ def _client_secret() -> str:
 
 
 def _redirect_uri() -> str:
-    # Дефолт переведён на botkin.health (#387). Whoop-app ни разу не был активирован
-    # в проде (WHOOP_CLIENT_ID/SECRET не заданы, ни одного подключения — проверено
-    # 24.08.2026), так что менять redirect не с чем координировать: не зарегистрирован
-    # ни на одном реальном Whoop-портале. Если Дима (см. todo.md) когда-нибудь создаст
-    # app — вписывать сразу этот URL.
-    return os.environ.get("WHOOP_REDIRECT_URI", "https://botkin.health/whoop/callback")
+    # Адрес этой установки; тот же URL должен быть вписан в приложение на Whoop-портале.
+    return os.environ.get("WHOOP_REDIRECT_URI") or f"{public_base_url()}/whoop/callback"
 
 
 def _state_secret() -> str:
