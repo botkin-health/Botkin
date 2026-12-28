@@ -66,8 +66,8 @@ def test_short_login_error_truncates_long_text():
 
 
 def test_format_patients_lists_names():
-    text = h.format_patients([{"patient_id": "p1", "name": "Андрей"}])
-    assert "Андрей" in text
+    text = h.format_patients([{"patient_id": "p1", "name": "Тест"}])
+    assert "Тест" in text
 
 
 # ── шаг email ─────────────────────────────────────────────────────────────────
@@ -108,7 +108,7 @@ async def test_password_message_deleted_before_network(monkeypatch):
 
     def validate(region, email, password):
         order.append("network")
-        return [{"patient_id": "p1", "name": "Андрей"}]
+        return [{"patient_id": "p1", "name": "Тест"}]
 
     monkeypatch.setattr(h, "_validate_follower", validate)
     monkeypatch.setattr(h, "_save_follower", lambda *a: (True, ""))
@@ -158,7 +158,7 @@ async def test_valid_credentials_saved_with_region_and_email(monkeypatch):
     st = _state({"region": "ru", "email": "a@x.ru"})
     calls = []
 
-    monkeypatch.setattr(h, "_validate_follower", lambda *a: [{"patient_id": "p1", "name": "Андрей"}])
+    monkeypatch.setattr(h, "_validate_follower", lambda *a: [{"patient_id": "p1", "name": "Тест"}])
     monkeypatch.setattr(h, "_save_follower", lambda *a: (calls.append(a), (True, ""))[1])
 
     await h.step_password(msg, st)

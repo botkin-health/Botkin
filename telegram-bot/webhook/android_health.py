@@ -235,7 +235,7 @@ def _hc_aggregate_by_day(payload: HealthConnectPayload, user_tz) -> dict:
        и приоритет Garmin решаются в endpoint'е (_resolve_hc_active_calories,
        #525.2), не в этой функции.
     ⚠️ weight: фильтр >30 кг (отсечь нулевые/мусорные записи).
-    ⚠️ blood_pressure: каждый замер — отдельная строка (у папы до 10 в день).
+    ⚠️ blood_pressure: каждый замер — отдельная строка (бывает до 10 в день).
     """
     # days: dict[date, dict с накопителями]
     days: dict = {}
@@ -754,7 +754,7 @@ async def receive_android_health(
             )
 
             # ── 2. blood_pressure_logs — каждый замер отдельно ────────────────
-            # У папы по 10 замеров в день — все нужны (в отличие от Apple Health,
+            # У некоторых по 10 замеров в день — все нужны (в отличие от Apple Health,
             # где BP = последний за день). measured_at = реальный time из записи.
             bp_list = agg.get("blood_pressure") or []
             for bp in bp_list:

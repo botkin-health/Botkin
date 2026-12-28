@@ -41,7 +41,7 @@ def test_fruit_quantity_estimation():
 
 def test_half_fruit_regression():
     """
-    Regression (Ника): «половина груши и половина банана» не должна давать 700г/600г.
+    Regression: «половина груши и половина банана» не должна давать 700г/600г.
     Должно быть ~70г груши, ~60г банана. Проверяем полный пайплайн (parser без LLM).
     """
     from unittest.mock import patch

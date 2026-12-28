@@ -134,7 +134,7 @@ def test_russian_localized_headers():
 
 def test_russian_mgdl_unit():
     content = (
-        "Имя пациента,Ника\n"
+        "Имя пациента,Тест\n"
         "Прибор,Серийный номер,Метка времени устройства,Тип записи,"
         "Глюкоза за прошлый период мг/дл,Глюкоза при сканировании мг/дл\n"
         "FreeStyle Libre 3,A1,15-06-2026 08:00,0,90,\n"
@@ -146,7 +146,7 @@ def test_russian_mgdl_unit():
 
 def test_semicolon_delimiter_and_comma_decimal():
     content = (
-        "Имя пациента;Ника\n"
+        "Имя пациента;Тест\n"
         "Device;Serial Number;Device Timestamp;Record Type;Historic Glucose mmol/L;Scan Glucose mmol/L\n"
         "FreeStyle Libre 3;A1;15-06-2026 08:00;0;5,4;\n"
     )
@@ -157,7 +157,7 @@ def test_semicolon_delimiter_and_comma_decimal():
 def test_russian_retrospective_historic_header():
     """Реальный RU-экспорт Abbott: historic = «Ретроспективные данные по глюкозе ммоль/л».
 
-    Регрессия (живой файл Андрея): матч только «за прошлый период» НЕ ловил «ретроспективные»
+    Регрессия (живой файл): матч только «за прошлый период» НЕ ловил «ретроспективные»
     → все historic-замеры (Record Type 0) отбрасывались, оставались одни сканы (~11% точек).
     """
     content = (
