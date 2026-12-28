@@ -222,6 +222,7 @@ def _profile_bmr(db, user_id: int, weights: Sequence[Tuple[date_type, float]], a
     пол от него задавил бы адаптив целиком. Нет пола/роста/даты рождения
     или взвешиваний — пола нет.
     """
+    from core.health.ref_ranges import explicit_sex
     from database.models import User
 
     user = db.query(User).filter(User.telegram_id == user_id).first()
@@ -230,7 +231,8 @@ def _profile_bmr(db, user_id: int, weights: Sequence[Tuple[date_type, float]], a
         return None
     born = user.birth_date
     age = as_of.year - born.year - ((as_of.month, as_of.day) < (born.month, born.day))
-    return mifflin_bmr(user.sex, past[-1][1], float(user.height_cm), age)
+    # Только явно указанный пол: в users.sex по умолчанию «male».
+    return mifflin_bmr(explicit_sex(user.onboarding_data), past[-1][1], float(user.height_cm), age)
 
 
 def get_adaptive_tdee(user_id: int, as_of: Optional[date_type] = None, db=None, stable: bool = True) -> Optional[dict]:

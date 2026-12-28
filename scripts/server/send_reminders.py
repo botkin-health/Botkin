@@ -494,7 +494,7 @@ def run(dry: bool = False) -> int:
                             last_sent[SUPPLEMENT_KEY] = today_iso
                             changed = True
                         else:
-                            text = "💊 Напоминание: не забудьте принять добавки/лекарства и отметить приём."
+                            text = "💊 Напоминание: прими добавки и лекарства и отметь приём."
                             if _send(token, uid, text, dry):
                                 last_sent[SUPPLEMENT_KEY] = today_iso
                                 sent_total += 1

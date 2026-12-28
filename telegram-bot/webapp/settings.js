@@ -383,13 +383,15 @@ function populateBmrForm() {
     const tag = (r.source === 'apple_health') ? '✓ используется' : (av.garmin ? 'резерв' : 'доступно');
     lines.push(`<div><strong>Apple Health</strong> — ${tag}${r.source === 'apple_health' && r.bmr ? ` · ${r.bmr} ккал` : ''}</div>`);
   }
-  if (!av.garmin && !av.apple_health && r.source !== 'adaptive') {
+  if (r.source === 'manual') {
+    lines.push(`<div class="muted">Сейчас включён ручной расчёт. «Авто» возьмёт расход с часов, а без них посчитает по анкете.</div>`);
+  } else if (!av.garmin && !av.apple_health && r.source !== 'adaptive') {
     if (r.source === 'quiz') {
       lines.push(`<div class="muted">Нет данных с часов. Расход посчитан по ответам анкеты и последнему весу: ${r.tdee} ккал.</div>`);
     } else {
       lines.push(`<div class="muted">Нет данных с часов. Используется среднее по умолчанию (~2150 ккал).</div>`);
     }
-    lines.push(`<div class="muted" style="margin-top:6px">Подключи Garmin или Apple Health, либо переключи на «Ручной» и введи параметры.</div>`);
+    lines.push(`<div class="muted" style="margin-top:6px">Подключи Apple Health или Health Connect либо переключи на «Ручной» и введи параметры.</div>`);
   }
   document.getElementById('bmr-auto-info').innerHTML = lines.join('');
 
@@ -557,7 +559,7 @@ function renderSupplementsDay(data) {
       const safeName = escapeHtml(it.name);
       const safeDose = it.dose ? escapeHtml(it.dose) : '';
       html += `
-        <div class="supp-row${taken ? ' taken' : ''}" data-name="${safeName.replace(/"/g, '&quot;')}">
+        <div class="supp-row${taken ? ' taken' : ''}" data-name="${safeName.replace(/"/g, '&quot;')}" data-slot="${escapeHtml(slot.slot)}" data-log-id="${it.log_id || ''}">
           <div class="supp-check">${icon('check')}</div>
           <div class="supp-name">${safeName}${safeDose ? ` <span class="supp-dose">(${safeDose})</span>` : ''}</div>
         </div>`;
@@ -587,7 +589,7 @@ async function toggleSupplement(row) {
     const r = await fetch('/api/supplements/take', {
       method,
       headers: { 'Content-Type': 'application/json', Authorization: 'tma ' + tg.initData },
-      body: JSON.stringify({ date, name }),
+      body: JSON.stringify({ date, name, slot: row.dataset.slot, log_id: Number(row.dataset.logId) || null }),
     });
     if (!r.ok) throw new Error(`${r.status} ${await r.text()}`);
     await r.json();

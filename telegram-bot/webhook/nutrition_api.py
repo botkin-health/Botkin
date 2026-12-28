@@ -31,7 +31,7 @@ from webhook.tg_auth import get_tg_user
 from webhook.nutrition_slots import SLOTS, slot_center_time, slot_from_meal, slot_label_ru
 from webhook.nutrition_goals import compute_goals
 from core.food.nutrition import process_meal_description
-from core.food.fiber_table import enrich_items_with_fiber, sum_fiber
+from core.food.fiber_table import enrich_items_with_fiber, meal_fiber
 from helpers.db_save import normalize_item_to_canonical
 
 router = APIRouter()
@@ -89,7 +89,7 @@ async def get_day(
             # historical records written before fiber was tracked consistently).
             meal_totals = dict(r.totals or {})
             # Правило то же, что в get_nutrition_totals_by_date, иначе /day и приложение разойдутся.
-            meal_totals["fiber"] = max(float(meal_totals.get("fiber") or 0), sum_fiber(items_enriched))
+            meal_totals["fiber"] = meal_fiber(r)
             total_fiber_enriched += meal_totals["fiber"]
             meals.append(
                 {

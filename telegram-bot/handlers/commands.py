@@ -4,6 +4,7 @@
 """
 
 import html
+import logging
 
 from aiogram import Router
 from aiogram.types import Message
@@ -18,6 +19,11 @@ from core.health.nutrition_targets import check_feasibility
 from core.health.onboarding_lists import ALLERGY_KEYS, onboarding_list
 from config.users import is_admin
 from config.settings import public_base_url
+
+logger = logging.getLogger(__name__)
+
+# Текст исключения человеку не поможет: он уходит в журнал.
+RETRY_TEXT = "❌ Не получилось. Попробуй ещё раз через минуту, а если повторится, напиши /feedback."
 # NOTE: SupplementService imported per-request to support multi-user
 
 router = Router()
@@ -48,10 +54,18 @@ async def cmd_start(message: Message, user_id: int, username: str, first_name: s
         has_manual_bmr = bool(user.bmr)
     except Exception as e:
         db.close()
-        await message.answer(f"❌ Error registering user: {e}")
+        logger.exception("/start: %s", e)
+        await message.answer(RETRY_TEXT)
         return
     finally:
         db.close()
+
+    # Кнопка «LibreLink» в мини-приложении открывает чат ссылкой ?start=connect_cgm
+    if (message.text or "").split()[1:] == ["connect_cgm"]:
+        from handlers.connect_cgm import cmd_connect_cgm
+
+        await cmd_connect_cgm(message)
+        return
 
     # Персональное приветствие (если задано) — и выходим, не показывая food-блок
     personal = PERSONAL_START_GREETINGS.get(user_id)
@@ -62,9 +76,8 @@ async def cmd_start(message: Message, user_id: int, username: str, first_name: s
     setup_hint = ""
     if not has_activity and not has_manual_bmr:
         setup_hint = (
-            "\n⚙️ <b>Нет данных о калориях?</b> Введи /setup_calories BMR 1400 активные 250 "
-            "— бот сразу начнёт считать твой бюджет. Или просто логируй еду, "
-            "цели подстроятся по мере накопления данных.\n"
+            "\n⚙️ Норма калорий посчитана по твоему профилю. Если знаешь свой расход точнее, "
+            "задай его: /setup_calories BMR 1400 активные 250.\n"
         )
 
     await message.answer(
@@ -82,7 +95,7 @@ async def cmd_start(message: Message, user_id: int, username: str, first_name: s
         "/share — личный дашборд здоровья\n"
         "/report — снимок дашборда (постоянная ссылка)\n"
         "/doctor_report — PDF-отчёт для врача (файл)\n"
-        "/profile — твои данные (вес, рост, возраст)\n"
+        "/profile — возраст, рост, пол и целевой вес\n"
         "/help — полная справка\n\n"
         "🌐 botkin.health",
         parse_mode="HTML",
@@ -98,8 +111,8 @@ async def cmd_help(message: Message):
         "📸 <b>Фото:</b> Фото тарелки. Бот поймет состав и вес.\n"
         "🗣 <b>Голос:</b> 'Завтрак: 2 яйца и хлеб'.\n"
         "📝 <b>Текст:</b> 'Ужин: стейк и салат'.\n"
-        "<i>💡 Называйте прием (Завтрак/Ужин) или учту текущее время. Это для контроля углеводов.</i>\n"
-        "<i>💡 Уточняйте: 'вареная гречка', 'сухой рис', 'готовая паста' — иначе бот считает как сухой продукт.</i>\n"
+        "<i>💡 Назови приём (завтрак, ужин), иначе возьму текущее время.</i>\n"
+        "<i>💡 Уточняй: 'вареная гречка', 'сухой рис', 'готовая паста' — иначе бот считает как сухой продукт.</i>\n"
         "📋 <b>План:</b> 'План: 3 яйца, творог' — внести еду авансом, потом 'минус 2 яйца' или 'съела всё'.\n"
         "✏️ <b>Поправить до сохранения:</b> пока карточка не сохранена — 'без кускуса', 'половину', 'это было 200 г'.\n\n"
         "💊 <b>Витамины и Лекарства:</b>\n"
@@ -109,11 +122,11 @@ async def cmd_help(message: Message):
         "🩺 <b>Давление:</b>\n"
         "📝 <b>Текст:</b> '120/80 пульс 70' — замер сохранится, даже если рядом вопрос.\n\n"
         "🧪 <b>Анализы:</b>\n"
-        "Пришлите PDF или фото прямо в чат, можно несколько страниц сразу или ZIP. "
-        "Проверьте показатели и нажмите «Сохранить».\n\n"
+        "Пришли PDF или фото прямо в чат, можно несколько страниц сразу или ZIP. "
+        "Проверь показатели и нажми «Сохранить».\n\n"
         "⚙️ <b>Команды:</b>\n"
         "/day [дата] — Итоги дня (можно 'вчера' или '26.02').\n"
-        "/week — Итог последних 7 дней и один шаг. По воскресеньям приходит сам.\n"
+        "/week — Итог последних 7 дней и один шаг. По воскресеньям приходит сам, если еда записана хотя бы за 3 дня.\n"
         "/vitamins — Чек-лист и схема приема.\n"
         "/share — Личный дашборд здоровья (ссылка).\n"
         "/profile — Настройка профиля (рост, возраст, цель).\n"
@@ -238,7 +251,7 @@ async def cmd_day(message: Message, user_id: int):
         # Источник цели (адаптивный TDEE и т.п.) в строку НЕ выносим — детали
         # живут в справке миниаппа (решение 16.08.2026, длинная подпись ломала
         # раскладку на узких экранах).
-        if avg_total > 1500:
+        if avg_total:
             if garmin_error:
                 active_line = f"🏃 ⚠️ Garmin недоступен · {avg_active} в среднем"
             else:
@@ -250,8 +263,7 @@ async def cmd_day(message: Message, user_id: int):
             )
         else:
             energy_line = (
-                f"🏃 {today_active_r} ккал — активность сегодня\n"
-                f"🎯 {target_cal} ккал — цель ({goal_label}{goal_suffix})"
+                f"🏃 {today_active_r} ккал {activity_label}\n🎯 {target_cal} ккал — цель ({goal_label}{goal_suffix})"
             )
 
         # --- Calorie bar ---
@@ -360,7 +372,8 @@ async def cmd_vitamins(message: Message, user_id: int):
         status = user_supplement_service.get_detailed_schedule()
         await message.answer(status)
     except Exception as e:
-        await message.answer(f"❌ Ошибка: {e}")
+        logger.exception("команда не выполнена: %s", e)
+        await message.answer(RETRY_TEXT)
 
 
 @router.message(Command("cache_stats"))
@@ -469,15 +482,16 @@ async def cmd_agent_reset(message: Message, user_id: int):
         )
     except Exception as e:
         db.rollback()
-        await message.answer(f"❌ Ошибка сброса: {e}")
+        logger.exception("/agent_reset: %s", e)
+        await message.answer(RETRY_TEXT)
     finally:
         db.close()
 
 
 # Alias for old users / comfort
 @router.message(Command("status"))
-async def cmd_status_alias(message: Message):
-    await cmd_day(message)
+async def cmd_status_alias(message: Message, user_id: int):
+    await cmd_day(message, user_id)
 
 
 import re
@@ -506,14 +520,14 @@ async def cmd_setup(message: Message, user_id: int):
     bmr = None
     active = None
     weight = None
-    for m in re.finditer(r"(?:bmr|базовы[йе])\s*[=:]?\s*(\d+)", text, re.I):
+    for m in re.finditer(r"(?:bmr|базов\w*)\s*[=:]?\s*(\d+)", text, re.I):
         bmr = float(m.group(1))
         break
     if not bmr:
         for m in re.finditer(r"(\d+)\s*(?:ккал)?\s*(?:bmr|базовы)", text, re.I):
             bmr = float(m.group(1))
             break
-    for m in re.finditer(r"(?:активн[ые]?|active)\s*[=:]?\s*(\d+)", text, re.I):
+    for m in re.finditer(r"(?:активн\w*|active)\s*[=:]?\s*(\d+)", text, re.I):
         active = float(m.group(1))
         break
     if not active:
@@ -535,7 +549,7 @@ async def cmd_setup(message: Message, user_id: int):
 
     db = SessionLocal()
     try:
-        update_user_calorie_settings(db, user_id, bmr=bmr, avg_active_calories=active, target_weight_kg=weight)
+        user = update_user_calorie_settings(db, user_id, bmr=bmr, avg_active_calories=active, target_weight_kg=weight)
         parts = ["✅ Настройки сохранены:"]
         if bmr:
             parts.append(f"• BMR: {bmr:.0f} ккал")
@@ -543,7 +557,9 @@ async def cmd_setup(message: Message, user_id: int):
             parts.append(f"• Активные: {active:.0f} ккал")
         if weight:
             parts.append(f"• Целевой вес: {weight:.1f} кг")
-        parts.append(f"\nTDEE ≈ {((bmr or 1400) + (active or 0)):.0f} ккал. Цели в /day будут пересчитаны.")
+        if user and user.bmr and user.avg_active_calories:
+            parts.append(f"\nРасход за день: около {user.bmr + user.avg_active_calories:.0f} ккал.")
+        parts.append("Цели в /day пересчитаю.")
         await message.answer("\n".join(parts))
     finally:
         db.close()
@@ -558,7 +574,7 @@ async def cmd_activity(message: Message, user_id: int):
     except ValueError:
         cal = 0
     if cal <= 0 or cal > 3000:
-        await message.answer("Использование: /activity <число> — активные калории за сегодня.\nПример: /activity 300")
+        await message.answer("Напиши активные калории за сегодня числом, например: /activity 300")
         return
     from database import SessionLocal
     from database.crud import create_or_update_activity
@@ -581,7 +597,7 @@ async def cmd_burn(message: Message, user_id: int):
     except ValueError:
         cal = 0
     if cal <= 0 or cal > 3000:
-        await message.answer("Использование: /burn <число> — активные калории за сегодня.")
+        await message.answer("Напиши активные калории за сегодня числом, например: /burn 300")
         return
     from database import SessionLocal
     from database.crud import create_or_update_activity
@@ -616,7 +632,7 @@ async def cmd_block(message: Message, user_id: int):
         return
     parts = (message.text or "").split()
     if len(parts) < 2 or not parts[1].isdigit():
-        await message.answer("Использование: /block <telegram_id>")
+        await message.answer("Использование: /block &lt;telegram_id&gt;")
         return
     target_id = int(parts[1])
     if is_admin(target_id):
@@ -647,7 +663,7 @@ async def cmd_unblock(message: Message, user_id: int):
         return
     parts = (message.text or "").split()
     if len(parts) < 2 or not parts[1].isdigit():
-        await message.answer("Использование: /unblock <telegram_id>")
+        await message.answer("Использование: /unblock &lt;telegram_id&gt;")
         return
     target_id = int(parts[1])
 
@@ -721,7 +737,8 @@ async def cmd_share(message: Message, user_id: int):
             token = generate_share_token(db, user_id)
             action_text = "📊 Твой персональный дашборд здоровья:"
     except Exception as e:
-        await message.answer(f"❌ Ошибка: {e}")
+        logger.exception("команда не выполнена: %s", e)
+        await message.answer(RETRY_TEXT)
         return
     finally:
         db.close()
@@ -754,7 +771,8 @@ async def cmd_report(message: Message, user_id: int):
 
         token, diff = generate_and_save_report(db, user_id)
     except Exception as e:
-        await message.answer(f"❌ Не удалось сгенерировать отчёт: {e}")
+        logger.exception("/report: %s", e)
+        await message.answer(RETRY_TEXT)
         return
     finally:
         db.close()
@@ -869,7 +887,8 @@ async def cmd_health_token(message: Message, user_id: int):
             token = get_or_create_health_token(db, user_id)
             prefix = ""
     except Exception as e:
-        await message.answer(f"❌ Ошибка: {e}")
+        logger.exception("команда не выполнена: %s", e)
+        await message.answer(RETRY_TEXT)
         return
     finally:
         db.close()
@@ -891,8 +910,8 @@ async def cmd_whoop(message: Message, user_id: int):
 
     if not os.environ.get("WHOOP_CLIENT_ID"):
         await message.answer(
-            "⏳ Интеграция Whoop ещё настраивается на стороне сервера. "
-            "Скоро здесь появится кнопка подключения — я напишу, когда будет готово."
+            "⏳ Напрямую Whoop пока не подключить. "
+            "Если он пишет данные в «Здоровье» на iPhone, они придут через Apple Health: /health_token"
         )
         return
 
@@ -956,7 +975,7 @@ async def cmd_meal_reminders(message: Message, user_id: int):
         if sub in ("times", "время"):
             vals = args[1:]
             if not vals:
-                await message.answer("Укажите времена, например: /meal_reminders times 11:00 14:30 22:00")
+                await message.answer("Укажи время, например: /meal_reminders times 11:00 14:30 22:00")
                 return
             labels = list(DEFAULT_MEAL_TIMES.keys())  # Завтрак, Обед, Ужин
             new_times: dict[str, str] = {}
@@ -966,7 +985,7 @@ async def cmd_meal_reminders(message: Message, user_id: int):
                     label = labels[i] if i < len(labels) else f"Приём {i + 1}"
                     new_times[label] = f"{t.hour:02d}:{t.minute:02d}"
             except ValueError:
-                await message.answer("❌ Время в формате HH:MM, например 11:00. Попробуйте снова.")
+                await message.answer("❌ Время в формате HH:MM, например 11:00. Попробуй ещё раз.")
                 return
             settings.meal_reminder_times = new_times
             settings.meal_reminders_enabled = True

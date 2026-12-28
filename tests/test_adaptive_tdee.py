@@ -563,6 +563,7 @@ def test_get_adaptive_tdee_reads_day_status_and_profile_floor(test_db):
     user.birth_date = date(1977, 5, 15)
     user.height_cm = 170
     user.sex = "male"
+    user.onboarding_data = {"sex": "male"}
     test_db.commit()
 
     for i in range(120):

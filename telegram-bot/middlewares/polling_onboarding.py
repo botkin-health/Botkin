@@ -29,7 +29,7 @@ def _restart_onboarding(user_id: int) -> None:
         user = db.query(User).filter_by(telegram_id=user_id).first()
         if user:
             user.onboarding_step = "goal"
-            user.onboarding_data = {"track": "b2c", "source": ""}
+            user.onboarding_data = {"track": "b2c", "source": "", "first_food_pending": True}
             # С токеном напоминание бросившим анкету не приходит: он есть только у прошедших её.
             user.health_token = None
             db.commit()

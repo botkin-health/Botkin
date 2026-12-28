@@ -85,6 +85,9 @@ def update_user_calorie_settings(
         user.avg_active_calories = avg_active_calories
     if target_weight_kg is not None:
         user.target_weight_kg = target_weight_kg
+        settings = get_user_settings(db, telegram_id)  # цель веса читают и отсюда
+        if settings:
+            settings.target_weight_kg = target_weight_kg
     db.commit()
     db.refresh(user)
     return user
@@ -1114,6 +1117,15 @@ def get_activities_by_period(db: Session, user_id: int, start_date: date, end_da
     )
 
 
+def _min_full_day_kcal(db: Session, user_id: int, as_of: date) -> int:
+    """Ниже этого расхода за день часы явно передали не весь день: 1500 или базовый обмен, если он меньше."""
+    from core.health.adaptive_tdee import _profile_bmr
+
+    weight = get_latest_weight(db, user_id)
+    bmr = _profile_bmr(db, user_id, [(as_of, float(weight.weight))], as_of) if weight else None
+    return min(1500, bmr) if bmr else 1500
+
+
 def get_average_activity_stats(db: Session, user_id: int, days: int = 14) -> Dict:
     import logging
 
@@ -1122,7 +1134,7 @@ def get_average_activity_stats(db: Session, user_id: int, days: int = 14) -> Dic
     _log = logging.getLogger(__name__)
     """Get average activity stats for the last N days.
 
-    Filters out incomplete Garmin syncs (partial days with total < 1500 kcal)
+    Filters out incomplete Garmin syncs (partial days, см. _min_full_day_kcal)
     to prevent the rolling average from being dragged down by garbage data.
     """
     # Сегодняшний день не закончен и занижал бы средний расход.
@@ -1137,7 +1149,8 @@ def get_average_activity_stats(db: Session, user_id: int, days: int = 14) -> Dic
 
     # Only include days with plausible total calories (full Garmin sync).
     # Partial syncs (watch charging, early sync) produce total < 1500 — skip them.
-    MIN_TOTAL_CALORIES = 1500
+    # У невысоких людей и полный день бывает меньше: порог не выше их базового обмена.
+    MIN_TOTAL_CALORIES = _min_full_day_kcal(db, user_id, end_date)
     valid_activities = [a for a in activities if a.total_calories and a.total_calories >= MIN_TOTAL_CALORIES]
 
     skipped = len(activities) - len(valid_activities)

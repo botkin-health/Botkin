@@ -130,12 +130,12 @@ def calculate_targets(
         logger.info(
             f"[targets] TDEE из user: telegram_id={getattr(user, 'telegram_id', None)} bmr={bmr_val} active={active_val} → TDEE={estimated_tdee:.0f}"
         )
-    elif stats and (stats.get("total_calories") or stats.get("total", 0) or 0) > 1500:
+    elif stats and (stats.get("total_calories") or stats.get("total", 0) or 0) > 1000:
         estimated_tdee = stats.get("total_calories") or stats.get("total")
         logger.info(
             f"[targets] TDEE из activity stats: total_calories={stats.get('total_calories')} → TDEE={estimated_tdee:.0f}"
         )
-    elif avg_tdee and avg_tdee > 1500:
+    elif avg_tdee and avg_tdee > 1000:
         estimated_tdee = avg_tdee
         logger.info(f"[targets] TDEE из avg_tdee: {avg_tdee:.0f}")
     else:

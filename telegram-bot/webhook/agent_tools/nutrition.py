@@ -10,6 +10,7 @@ from pydantic import BaseModel, field_validator
 from sqlalchemy.orm import Session
 
 from webhook.jwt_auth import get_agent_user, get_db, require_agent_scope
+from core.food.fiber_table import meal_fiber
 from .common import _today_in_user_tz, _as_dict, _resolve_user_kb_path, _parse_date
 
 logger = logging.getLogger(__name__)
@@ -282,6 +283,7 @@ def _daily_nutrition(logs) -> list[dict]:
                 d[k] += float(totals.get(k) or 0)
             except (TypeError, ValueError):
                 pass
+        d["fiber"] += meal_fiber(log) - float(totals.get("fiber") or 0)
     return [
         {"date": day.isoformat(), "meals": v["meals"], **{k: round(v[k], 1) for k in _DAILY_KEYS}}
         for day, v in sorted(by_day.items())

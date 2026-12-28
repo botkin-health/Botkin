@@ -1503,9 +1503,10 @@ async def handle_text_message(message: Message, user_id: int, state: FSMContext,
             # 3. Ответ: добавки сразу, еда — через confirmation
             if not meal_items:
                 # Еда не распозналась — показываем только добавки
-                supp_list = "\n".join([f"• {html.escape(str(s))}" for s in normalized_supp])
+                supp_list = "\n".join(_supp_line(s) for s in normalized_supp)
+                supp_title = "Добавки записаны" if supp_saved else "⚠️ Добавки не записались, пришли их ещё раз"
                 await processing_msg.edit_text(
-                    f"💊 <b>Добавки записаны:</b>\n{supp_list}\n\n⚠️ Еду не удалось распознать, введи отдельно.",
+                    f"💊 <b>{supp_title}:</b>\n{supp_list}\n\n⚠️ Еду не удалось распознать, введи отдельно.",
                     parse_mode="HTML",
                 )
                 return
@@ -1536,9 +1537,9 @@ async def handle_text_message(message: Message, user_id: int, state: FSMContext,
             # поля user_id у колбэка нет (pydantic его тихо игнорировал), а
             # action="confirm" handle_meal_confirmation вообще не обрабатывает
             # (там только save/cancel/set_slot) — кнопка "✅ Записать" не работала.
-            supp_list = "\n".join([f"• {html.escape(str(s))}" for s in normalized_supp])
-            supp_status = "✅" if supp_saved else "⚠️"
-            prefix_html = f"💊 {supp_status} <b>Добавки:</b>\n{supp_list}\n\n"
+            supp_list = "\n".join(_supp_line(s) for s in normalized_supp)
+            supp_status = "✅ <b>Добавки записаны:</b>" if supp_saved else "⚠️ <b>Добавки не записались:</b>"
+            prefix_html = f"💊 {supp_status}\n{supp_list}\n\n"
 
             from handlers.meal_preview import meal_confirm_keyboard, render_meal_preview
 
@@ -1859,8 +1860,13 @@ async def handle_text_message(message: Message, user_id: int, state: FSMContext,
 
     except Exception as e:
         logger.error(f"❌ Error processing message: {e}", exc_info=True)
-        error_text = f"❌ Произошла ошибка при обработке:\n<pre>{html.escape(str(e))}</pre>\n\nПопробуй еще раз или напиши разработчику."
+        error_text = "❌ Не получилось. Попробуй ещё раз через минуту, а если повторится, напиши /feedback."
         await processing_msg.edit_text(error_text, parse_mode="HTML")
+
+
+def _supp_line(supp: dict) -> str:
+    dose = f" — {supp['dosage']}" if supp.get("dosage") else ""
+    return html.escape(f"• {supp['name']}{dose}")
 
 
 @router.message(F.video_note)

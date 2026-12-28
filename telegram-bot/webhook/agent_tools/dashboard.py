@@ -1,13 +1,13 @@
 """Agent tools: dashboard summary, day summary, recent trends."""
 
 import logging
-from datetime import timedelta
+from datetime import datetime, time, timedelta, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends
-from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from core.infra.tz import get_user_tz
 from database.models import ActivityLog, NutritionLog, Weight
 from webhook.jwt_auth import get_agent_user, get_db
 from config.settings import public_base_url
@@ -17,12 +17,16 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/agent", tags=["agent-tools-dashboard"])
 
 
+def _local_date(ts: datetime, user):
+    return (ts.astimezone(get_user_tz(user.telegram_id)) if ts.tzinfo else ts).date()
+
+
 @router.get("/dashboard_summary")
 async def dashboard_summary(
     user=Depends(get_agent_user),
     db: Session = Depends(get_db),
 ):
-    """Aggregated health metrics for the last 7 days.
+    """Aggregated health metrics for the last 7 finished days (сегодня не входит).
 
     Returns averages for steps, HR, calories consumed, and latest weight.
     Handles missing data gracefully (None values).
@@ -33,7 +37,8 @@ async def dashboard_summary(
         get_latest_weight,
     )
 
-    end_date = _today_in_user_tz(user)
+    # Незаконченный сегодняшний день занижал бы средние.
+    end_date = _today_in_user_tz(user) - timedelta(days=1)
     start_date = end_date - timedelta(days=6)
 
     activity_rows = get_activity_logs_by_period(db, user.telegram_id, start_date, end_date)
@@ -50,6 +55,8 @@ async def dashboard_summary(
 
     kcal_by_day: dict = defaultdict(float)
     for row in nutrition_rows:
+        if row.status == "plan":
+            continue
         totals = row.totals or {}
         kcal = totals.get("calories") or 0
         kcal_by_day[row.date.isoformat()] += kcal
@@ -73,7 +80,7 @@ async def dashboard_summary(
         },
         "weight": {
             "latest_kg": latest_weight.weight if latest_weight else None,
-            "latest_date": latest_weight.measured_at.date().isoformat() if latest_weight else None,
+            "latest_date": _local_date(latest_weight.measured_at, user).isoformat() if latest_weight else None,
             "body_fat_pct": latest_weight.body_fat if latest_weight else None,
         },
         "dashboard_url": f"{public_base_url()}/mc/{user.share_token}" if user.share_token else None,
@@ -103,11 +110,16 @@ async def day_summary(
         return {"status": "error", "error": f"invalid date format: {date!r} (expected YYYY-MM-DD)"}
 
     uid = user.telegram_id
+    # Границы суток — в поясе человека, время в БД — UTC.
+    tz = get_user_tz(uid)
+    day_start = datetime.combine(target_date, time.min, tzinfo=tz).astimezone(timezone.utc)
+    day_end = datetime.combine(target_date + timedelta(days=1), time.min, tzinfo=tz).astimezone(timezone.utc)
 
     # Питание: суммируем totals по всем приёмам за день
     nutrition = None
     meals = db.query(NutritionLog).filter(NutritionLog.user_id == uid, NutritionLog.date == target_date).all()
     if meals:
+        from core.food.fiber_table import meal_fiber
         from core.food.water_table import sum_water_ml
 
         def _tot(key: str) -> float:
@@ -122,7 +134,7 @@ async def day_summary(
             "protein_g": _tot("protein"),
             "fats_g": _tot("fats"),
             "carbs_g": _tot("carbs"),
-            "fiber_g": _tot("fiber"),
+            "fiber_g": round(sum(meal_fiber(m) for m in meals), 1),
             "water_ml": water_ml,
             "meals_count": len(meals),
         }
@@ -144,7 +156,7 @@ async def day_summary(
     # Вес: последний замер за день
     w = (
         db.query(Weight)
-        .filter(Weight.user_id == uid, func.date(Weight.measured_at) == target_date)
+        .filter(Weight.user_id == uid, Weight.measured_at >= day_start, Weight.measured_at < day_end)
         .order_by(Weight.measured_at.desc())
         .first()
     )
@@ -156,15 +168,15 @@ async def day_summary(
         bp = db.execute(
             sql_text(
                 """SELECT systolic, diastolic, heart_rate FROM blood_pressure_logs
-                   WHERE user_id = :uid AND measured_at::date = :d
+                   WHERE user_id = :uid AND measured_at >= :s AND measured_at < :e
                    ORDER BY measured_at DESC LIMIT 1"""
             ),
-            {"uid": uid, "d": target_date},
+            {"uid": uid, "s": day_start, "e": day_end},
         ).fetchone()
         if bp:
             blood_pressure = {"systolic": bp.systolic, "diastolic": bp.diastolic, "pulse": bp.heart_rate}
         wk = db.execute(
-            sql_text("SELECT COUNT(*) FROM workouts WHERE user_id = :uid AND start_time::date = :d"),
+            sql_text("SELECT COUNT(*) FROM workouts WHERE user_id = :uid AND date = :d"),
             {"uid": uid, "d": target_date},
         ).scalar()
         had_workout = bool(wk)

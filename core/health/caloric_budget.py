@@ -158,7 +158,7 @@ def get_daily_budget(
         else:
             # Auto mode: try Garmin first (most accurate), then Apple Health.
             avg_stats = get_average_activity_stats(db, user_id, days=14)
-            if avg_stats and avg_stats.get("total_calories", 0) > 1500:
+            if avg_stats and avg_stats.get("total_calories"):
                 # Garmin path — has full triple (bmr + active + total).
                 # Determine if data is from Garmin or Apple by checking source field
                 # of recent activity rows. Garmin pushes total_calories;

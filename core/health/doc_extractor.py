@@ -452,6 +452,26 @@ def merge_extractions(parts: list[dict[str, Any]]) -> dict[str, Any]:
     return merged
 
 
+async def extract_medical_data_from_images(
+    images: list[bytes], mime_type: str, user_id: Optional[int] = None
+) -> dict[str, Any]:
+    """Скан постранично: каждая страница отдельным вызовом, результат склеен."""
+    if len(images) == 1:
+        return await extract_medical_data(images[0], mime_type, user_id=user_id)
+    semaphore = asyncio.Semaphore(_MAX_PARALLEL_CHUNKS)
+
+    async def _one(image: bytes) -> dict[str, Any]:
+        async with semaphore:
+            return await extract_medical_data(image, mime_type, user_id=user_id)
+
+    parts = list(await asyncio.gather(*(_one(i) for i in images)))
+    merged = merge_extractions(parts)
+    failed = sum(1 for p in parts if not p)
+    if merged and failed:
+        merged["_chunks_total"], merged["_chunks_failed"] = len(parts), failed
+    return merged
+
+
 async def extract_medical_data_from_pages(pages: list[str], user_id: Optional[int] = None) -> dict[str, Any]:
     """Текстовый PDF постранично: короткий — одним вызовом, длинный — по частям (#559)."""
     text = "\n".join(pages)

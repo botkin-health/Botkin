@@ -993,8 +993,9 @@ const last = (o) => { const s = Object.entries(o).sort(); return s.length ? s[s.
 // Helper: формирует подпись «посл. N» где N — последнее значение, с защитой от null
 const lastLabel = (data, suffix) => {
   const v = last(data);
-  if (v == null || v === '') return '';
-  return `посл. ${v}${suffix ? ' · ' + suffix : ''}`;
+  if (v == null || v === '' || v === '—') return '';
+  const day = Object.keys(data).sort().pop().slice(5).split('-').reverse().join('.');
+  return `посл. ${v} · ${suffix ? suffix + ' ' : ''}${day}`;
 };
 
 // dash(): если значение пустое/0 — возвращает прочерк, иначе само значение
@@ -1025,11 +1026,11 @@ if (_sourcesEl) {
 
 const streams = [
   // ── Строка 1: Как я сейчас (Recovery & Readiness) ─────────────────────────
-  { name: '🔋 Body Battery', val: dash(T.bb_avg), unit: dashUnit(T.bb_avg, '/100 ср'), last_: lastLabel(D.body_battery, 'сегодня'), data: D.body_battery, color: COLOR.g },
-  { name: '💗 HRV', val: dash(T.hrv_avg), unit: dashUnit(T.hrv_avg, 'мс ср'), last_: lastLabel(D.hrv, 'за прошлую ночь'), data: D.hrv, color: COLOR.r },
-  { name: '😴 Сон', val: dash(T.sleep_avg), unit: dashUnit(T.sleep_avg, 'ч ср'), last_: lastLabel(D.sleep_h, 'прошлая ночь'), data: D.sleep_h, color: COLOR.p },
-  { name: T.rhr_kind === 'mixed' ? '💓 Пульс, средний' : '💓 Пульс покоя', val: dash(T.rhr_avg), unit: dashUnit(T.rhr_avg, 'уд/мин ср'), last_: lastLabel(D.rhr, 'сегодня'), data: D.rhr, color: COLOR.r },
-  { name: '😰 Стресс', val: dash(T.stress_avg), unit: dashUnit(T.stress_avg, '/100 ср'), last_: lastLabel(D.stress, 'сегодня'), data: D.stress, color: COLOR.y },
+  { name: '🔋 Body Battery', val: dash(T.bb_avg), unit: dashUnit(T.bb_avg, '/100 ср'), last_: lastLabel(D.body_battery), data: D.body_battery, color: COLOR.g },
+  { name: '💗 HRV', val: dash(T.hrv_avg), unit: dashUnit(T.hrv_avg, 'мс ср'), last_: lastLabel(D.hrv, 'ночь'), data: D.hrv, color: COLOR.r },
+  { name: '😴 Сон', val: dash(T.sleep_avg), unit: dashUnit(T.sleep_avg, 'ч ср'), last_: lastLabel(D.sleep_h, 'ночь'), data: D.sleep_h, color: COLOR.p },
+  { name: T.rhr_kind === 'mixed' ? '💓 Пульс, средний' : '💓 Пульс покоя', val: dash(T.rhr_avg), unit: dashUnit(T.rhr_avg, 'уд/мин ср'), last_: lastLabel(D.rhr), data: D.rhr, color: COLOR.r },
+  { name: '😰 Стресс', val: dash(T.stress_avg), unit: dashUnit(T.stress_avg, '/100 ср'), last_: lastLabel(D.stress), data: D.stress, color: COLOR.y },
   { name: '🩺 Давление', val: T.bp_last || '—', unit: '', last_: T.bp_last ? 'последнее измерение' : 'нет данных', data: D.bp_sys, color: COLOR.r },
   ...(CAP.has_cgm && D.cgm && D.cgm.available ? [{ name: '🩸 Глюкоза', val: D.cgm.current != null ? D.cgm.current.toFixed(1) : '—', unit: 'ммоль/л', last_: D.cgm.tir_pct != null ? 'TIR ' + D.cgm.tir_pct + '%' : 'CGM', data: null, color: COLOR.g }] : []),
   // ── Строка 2: Что я делал (Activity & Nutrition) ───────────────────────────
@@ -1042,7 +1043,7 @@ const streams = [
     last_: T.prot_target ? 'цель ' + T.prot_target + 'г · ' + (T.prot_avg >= T.prot_target ? '✓' : '−' + (T.prot_target - Math.round(T.prot_avg)) + 'г') : (T.prot_avg ? Math.round(T.prot_avg) + 'г' : '—'),
     data: D.prot, color: T.prot_target && T.prot_avg < T.prot_target ? COLOR.r : COLOR.y },
   // ── Строка 3: Контекст и прогресс (Body, Environment, Medical) ────────────
-  { name: '⚖️ Вес сегодня', val: hasWeight ? sw.last.toFixed(2) : '—', unit: hasWeight ? 'кг' : '', last_: D.meta.target_weight ? 'цель ' + D.meta.target_weight : 'нет цели', data: D.weight, color: COLOR.g },
+  { name: '⚖️ Вес, последний', val: hasWeight ? sw.last.toFixed(2) : '—', unit: hasWeight ? 'кг' : '', last_: D.meta.target_weight ? 'цель ' + D.meta.target_weight : 'нет цели', data: D.weight, color: COLOR.g },
   { name: '💊 Добавки', val: dash(T.supp_days_n), unit: dashUnit(T.supp_days_n, 'дней'), last_: T.supp_days_n ? Math.round(T.supp_days_n/D.meta.total_days*100) + '% дней' : '—', data: null, color: COLOR.p },
   { name: '🍷 Алкоголь', val: dash(T.alco_days_n), unit: dashUnit(T.alco_days_n, '/' + D.meta.total_days + ' дн'), last_: T.alco_days_n ? Math.round(T.alco_days_n/D.meta.total_days*100) + '%' : '—', data: null, color: COLOR.r },
   { name: '🏠 CO₂ дома', val: dash(T.co2_avg), unit: dashUnit(T.co2_avg, 'ppm ср'), last_: T.co2_avg ? lastOr(D.co2, 'сейчас') : 'нет датчика', data: D.co2, color: COLOR.b },
@@ -1181,6 +1182,12 @@ bioRefs.map(([k, nm, lo, hi, sys]) => {
   if (!info || info.val == null) return '';
   const v = info.val;
   let color = COLOR.g, status = '✓ опт';
+  // Нормы этих показателей зависят от пола, у нас проверены только мужские.
+  if (['HDL','testosterone','ferritin','ALT','creatinine','uric_acid'].includes(k) && !D.male_norms) {
+    return `<tr><td><b>${nm}</b><br><span style="color:${COLOR.muted};font-size:10px;">${sys}</span></td>
+      <td class="val">${v} <span style="color:${COLOR.muted};font-size:10px;">${info.unit}</span></td>
+      <td style="color:${COLOR.muted};font-size:11px;">смотри бланк</td><td>—</td><td class="d">${info.date}</td></tr>`;
+  }
   if (k === 'HDL' || k === 'vitamin_D' || k === 'testosterone') {
     if (v < lo) { color = COLOR.y; status = '↓ ниже'; }
   } else {

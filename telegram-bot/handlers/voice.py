@@ -1,3 +1,4 @@
+import html
 import logging
 from pathlib import Path
 
@@ -35,11 +36,11 @@ async def handle_voice_message(message: Message, bot: Bot, user_id: int, state: 
 
         text = await voice_service.transcribe(local_path)
 
-        await message.reply(f"🎤 <b>Распознано:</b>\n\n{text}", parse_mode="HTML")
-
-        text_stripped = text.strip()
+        text_stripped = (text or "").strip()
         if not text_stripped:
+            await message.reply("🎤 Не расслышал. Запиши ещё раз или напиши текстом.")
             return
+        await message.reply(f"🎤 <b>Распознано:</b>\n\n{html.escape(text_stripped)}", parse_mode="HTML")
 
         # Тот же вход, что у текста: regex АД, режим диалога, даты, роутер.
         # Голос раньше шёл прямо в handle_description и вёл себя иначе, чем текст.
@@ -49,4 +50,4 @@ async def handle_voice_message(message: Message, bot: Bot, user_id: int, state: 
 
     except Exception as e:
         logger.exception(f"Error handling voice message: {e}")
-        await message.reply(f"❌ Произошла ошибка при обработке голоса: {e}")
+        await message.reply("❌ Не смог разобрать голосовое. Запиши ещё раз или напиши текстом.")
