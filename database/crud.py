@@ -1117,14 +1117,17 @@ def get_activities_by_period(db: Session, user_id: int, start_date: date, end_da
 def get_average_activity_stats(db: Session, user_id: int, days: int = 14) -> Dict:
     import logging
 
+    from core.infra.tz import now_in_user_tz
+
     _log = logging.getLogger(__name__)
     """Get average activity stats for the last N days.
 
     Filters out incomplete Garmin syncs (partial days with total < 1500 kcal)
     to prevent the rolling average from being dragged down by garbage data.
     """
-    end_date = datetime.now().date()
-    start_date = end_date - timedelta(days=days)
+    # Сегодняшний день не закончен и занижал бы средний расход.
+    end_date = now_in_user_tz(user_id).date() - timedelta(days=1)
+    start_date = end_date - timedelta(days=days - 1)
 
     activities = get_activities_by_period(db, user_id, start_date, end_date)
 

@@ -376,6 +376,8 @@ async def receive_apple_health(
             # они пишутся только в blood_pressure_logs (см. ниже).
             if payload.vo2_max is not None:
                 raw["vo2_max"] = payload.vo2_max
+            if payload.resting_heart_rate:
+                raw["resting_heart_rate"] = payload.resting_heart_rate
             if payload.respiratory_rate is not None:
                 raw["respiratory_rate"] = payload.respiratory_rate
             if payload.wrist_temperature is not None:
@@ -1617,6 +1619,7 @@ async def receive_apple_health_v2(
                 "walking_double_support_pct",
                 "walking_asymmetry_pct",
                 "flights_climbed",
+                "resting_heart_rate",
                 "heart_rate_min",
                 "heart_rate_min_verify",
                 "heart_rate_max",

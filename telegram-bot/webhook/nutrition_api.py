@@ -88,7 +88,8 @@ async def get_day(
             # Prefer enriched fiber over stored totals.fiber (which is often 0 for
             # historical records written before fiber was tracked consistently).
             meal_totals = dict(r.totals or {})
-            meal_totals["fiber"] = sum_fiber(items_enriched)
+            # Правило то же, что в get_nutrition_totals_by_date, иначе /day и приложение разойдутся.
+            meal_totals["fiber"] = max(float(meal_totals.get("fiber") or 0), sum_fiber(items_enriched))
             total_fiber_enriched += meal_totals["fiber"]
             meals.append(
                 {

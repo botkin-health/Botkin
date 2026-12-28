@@ -27,11 +27,6 @@ FIBER_GOAL_G = 30
 
 _MONTHS = "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split()
 
-_ALCOHOL = re.compile(
-    r"алкогол|\bвин(?:о|а|ом)\b|\bпив(?:о|а|ом)\b|водк|виски|коньяк|шампанск|просекко|текил|ликёр|ликер"
-    r"|\b(?:wine|beer|vodka|whisky|whiskey|guinness)\b"
-)
-_NO_ALCOHOL = re.compile(r"безалкогол|non-?alcoholic|alcohol-?free")
 _PROCESSED = re.compile(r"колбас|сосис|сардельк|ветчин|бекон|салями|\b(?:sausages?|ham|bacon)\b")
 _RED_MEAT = re.compile(r"говя(?:д|ж)|свинин|свиной|баранин|телятин|\b(?:beef|pork|lamb)\b")
 _FATTY_FISH = re.compile(r"лосос|с[её]мг|форел|скумбри|сардин|сельд|сел[её]дк|сайр|\b(?:salmon|mackerel|herring)\b")
@@ -120,11 +115,12 @@ def _item_foods(logs) -> list[tuple[date, str, float]]:
 
 def _notes(logs, days: int, allergies) -> str:
     """Рыба, мясо и алкоголь — одной строкой и только когда есть что сказать."""
+    from core.food.alcohol import is_alcohol
     from core.health.nutrition_targets import _safe_foods
 
     foods = _item_foods(logs)
     notes = []
-    alcohol = {d for d, name, _ in foods if _ALCOHOL.search(name) and not _NO_ALCOHOL.search(name)}
+    alcohol = {d for d, name, _ in foods if is_alcohol(name)}
     if len(alcohol) >= 3:
         notes.append(f"алкоголь был {_days(len(alcohol))}")
     processed = {d for d, name, _ in foods if _PROCESSED.search(name)}
@@ -175,7 +171,9 @@ def build_week(user_id: int, now_local: datetime) -> Week:
     end = now_local.date()
     start = end - timedelta(days=6)
     with SessionLocal() as db:
-        logs = sorted(get_nutrition_logs_by_period(db, user_id, start, end), key=lambda r: (r.date, r.id))
+        rows = sorted(get_nutrition_logs_by_period(db, user_id, start, end), key=lambda r: (r.date, r.id))
+        logs = [r for r in rows if r.status != "plan"]  # план — ещё не съедено
+        planned = {r.date for r in rows if r.status == "plan"}
         recorded = sorted({r.date for r in logs})
         statuses = get_day_statuses_by_period(db, user_id, start, end)
         user = get_user_by_telegram_id(db, user_id)
@@ -189,8 +187,10 @@ def build_week(user_id: int, now_local: datetime) -> Week:
         lines = [title, "Записей еды нет. Пришли фото или напиши, что ешь."]
         return Week("\n".join(lines + ([f"\n{weight}"] if weight else [])), "", 0)
 
-    unfinished = {end} if now_local.time() < EVENING else set()
-    full = [d for d in recorded if statuses.get(d) is not False and d not in unfinished] or recorded
+    unfinished = planned | ({end} if now_local.time() < EVENING else set())
+    full = [d for d in recorded if statuses.get(d) is not False and d not in unfinished]
+    partial = not full
+    full = full or recorded
     service = NutritionService(user_id)
     stats = [service.get_day_stats(d) for d in full]
 
@@ -201,7 +201,9 @@ def build_week(user_id: int, now_local: datetime) -> Week:
         return sum(s["targets"][name] for s in stats) / len(stats)
 
     lines = [title, f"Записано {_days(len(recorded))} из 7", ""]
-    if len(full) < len(recorded):
+    if partial:
+        lines.append("Сегодня пока:" if full == [end] else "Дни записаны не полностью, поэтому среднее занижено:")
+    elif len(full) < len(recorded):
         lines.append(f"В среднем за день, без неполных ({_days(len(full))}):")
     else:
         lines.append("В среднем за день:" if len(full) > 1 else "За этот день:")

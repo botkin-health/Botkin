@@ -709,6 +709,8 @@ async def receive_android_health(
                 raw_extra["hc_hr_min"] = agg["heart_rate_min"]
             if agg.get("heart_rate_max") is not None:
                 raw_extra["hc_hr_max"] = agg["heart_rate_max"]
+            if agg.get("resting_heart_rate"):
+                raw_extra["resting_heart_rate"] = agg["resting_heart_rate"]
             # Пробрасываем raw_data из агрегации (active_calories, total_calories, spo2, vo2max)
             raw_extra.update(agg.get("raw_data") or {})
 

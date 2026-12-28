@@ -7,6 +7,7 @@ more specific keys before generic ones.
 Sources: USDA FoodData Central, Roskomstat food tables (typical values).
 """
 
+import re
 from typing import Optional
 
 # Ordered: more specific names first. Dish-level entries come BEFORE
@@ -303,7 +304,8 @@ def fiber_per_100g(name: str) -> Optional[float]:
         return None
     n = name.lower()
     for key, val in _FIBER_PER_100G:
-        if key in n:
+        # Короткие корни — только с начала слова: «рис» не должен находиться в «ирисе» и «барбарисе».
+        if re.search(rf"\b{re.escape(key)}", n) if len(key) <= 4 else key in n:
             return val
     return None
 
