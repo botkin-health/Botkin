@@ -303,6 +303,16 @@ def register_handlers(dp: Dispatcher):
         logger.error(f"❌ Ошибка регистрации обработчика onboarding-buttons: {e}")
 
     try:
+        from handlers.first_week import router as first_week_router
+
+        dp.include_router(first_week_router)
+        handlers_count += len(first_week_router.observers)
+        registered_modules.append("first-week")
+    except Exception as e:
+        errors.append(f"Обработчик first-week: {e}")
+        logger.error(f"❌ Ошибка регистрации обработчика first-week: {e}")
+
+    try:
         from handlers.day_check import router as day_check_router
 
         dp.include_router(day_check_router)

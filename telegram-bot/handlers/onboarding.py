@@ -219,6 +219,7 @@ KB_AFTER_ANSWER = {
         ]
     ]
 }
+KB_ASK = {"inline_keyboard": [[{"text": "💬 Спросить ИИ", "callback_data": "onb:ask"}]]}
 ASK_TEXT = "Выбери вопрос или напиши свой. А еду можно прислать в любой момент."
 
 QUESTION_BY_GOAL = {

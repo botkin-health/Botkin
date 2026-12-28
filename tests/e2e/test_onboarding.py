@@ -3,6 +3,8 @@
 import pytest
 from sqlalchemy import text
 
+from tests.e2e.conftest import food
+
 
 pytestmark = pytest.mark.asyncio
 
@@ -132,3 +134,40 @@ async def test_choice_after_quiz(newcomer, monkeypatch):
         "next_food_chosen",
         "next_ask_chosen",
     ]
+
+
+async def test_first_week_from_quiz_to_review(newcomer, ai, clock, monkeypatch):
+    """Анкета → первая еда → «Давай» → ещё два дня → разбор по своим записям."""
+    import core.agent_chat
+
+    asked = []
+
+    def answer(user_id, question, *args, **kwargs):
+        asked.append(question)
+        return "**Шаг на неделю**: добавь овощи к обеду."
+
+    monkeypatch.setattr(core.agent_chat, "ask_agent", answer)
+    await newcomer.sends("/start")
+    await newcomer.taps("Начать")
+    for words in ("🔻 Похудеть", "Женский", "45", "172", "70", "🚶 1–3", "Нет"):
+        await newcomer.sends(words)
+
+    async def eats(dish: str) -> str:
+        ai.answers(dish.lower(), food(dish, 200, 220))
+        await newcomer.sends(dish.lower())
+        return await newcomer.taps("✅ Сохранить")
+
+    assert "Первая запись есть" in await eats("Гречка")
+    assert "Первый день уже есть" in await newcomer.taps("Давай")
+    clock("2026-11-11 14:00")
+    assert "2 дня из 3" in await eats("Омлет")
+    clock("2026-11-13 14:00")
+    assert "3 дня из 3" in await eats("Творог")
+    done = newcomer.card()
+
+    assert "добавь овощи" in await newcomer.taps("📋 Получить разбор")
+    assert all(dish in asked[0] for dish in ("Гречка", "Омлет", "Творог"))
+    assert "уже готов" in await newcomer.taps("📋 Получить разбор", done)
+    assert len(asked) == 1
+    events = [e["event"] for e in newcomer.rows("funnel_events") if e["event"].startswith("week_")]
+    assert events == ["week_offered", "week_accepted", "week_day", "week_day", "week_review_done"]

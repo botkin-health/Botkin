@@ -9,6 +9,7 @@ import asyncio
 import contextvars
 import html
 import logging
+from typing import Optional
 
 from aiogram import Router
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
@@ -35,8 +36,21 @@ SHORT_ANSWER = (
 )
 
 
-async def answer_question(message: Message, user_id: int, question: str) -> None:
-    """Готовый вопрос — тот же ИИ-врач и те же лимиты, что у вопроса, написанного руками."""
+async def answer_question(
+    message: Message,
+    user_id: int,
+    question: str,
+    *,
+    title: str = "",
+    hint: str = SHORT_ANSWER,
+    buttons: dict = onboarding.KB_AFTER_ANSWER,
+    retry: Optional[dict] = None,
+) -> bool:
+    """Готовый вопрос — тот же ИИ-врач и те же лимиты, что у вопроса, написанного руками.
+
+    title — что показать вместо вопроса, retry — кнопки под сообщением о неудаче.
+    Возвращает, получил ли человек ответ.
+    """
     from core.agent_chat import ask_agent
     from core.llm_budget import check_llm_allowed
     from core.tg_markdown import md_to_html, split_markdown_for_telegram
@@ -45,33 +59,36 @@ async def answer_question(message: Message, user_id: int, question: str) -> None
     verdict = await asyncio.to_thread(check_llm_allowed, user_id)
     if not verdict.allowed:
         await message.answer(verdict.user_message)
-        return
+        return False
 
-    title = f"<b>{html.escape(question)}</b>"
+    title = f"<b>{html.escape(title or question)}</b>"
     progress = await message.answer(f"{title}\n\n⏳ Думаю…", parse_mode="HTML")
     try:
         reply = await asyncio.get_running_loop().run_in_executor(
-            None, contextvars.copy_context().run, lambda: ask_agent(user_id, question + SHORT_ANSWER)
+            None, contextvars.copy_context().run, lambda: ask_agent(user_id, question + hint)
         )
     except Exception:
         logger.exception("Готовый вопрос: ИИ не ответил user_id=%s", user_id)
         reply = ""
     if not reply:
         await progress.edit_text(
-            f"{title}\n\nНе получилось ответить. Попробуй ещё раз через минуту.", parse_mode="HTML"
+            f"{title}\n\nНе получилось ответить. Попробуй ещё раз через минуту.",
+            parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup.model_validate(retry) if retry else None,
         )
-        return
+        return False
     # Под последним куском — кнопки, чтобы после ответа было куда идти.
-    buttons = InlineKeyboardMarkup.model_validate(onboarding.KB_AFTER_ANSWER)
+    keyboard = InlineKeyboardMarkup.model_validate(buttons)
     first, *rest = split_markdown_for_telegram(reply)
-    markup = None if rest else buttons
+    markup = None if rest else keyboard
     try:
         await progress.edit_text(f"{title}\n\n{md_to_html(first)}", parse_mode="HTML", reply_markup=markup)
     except Exception:
         logger.warning("Готовый вопрос: ответ не лёг в сообщение, шлю новым", exc_info=True)
         await message.answer(first, parse_mode=None, reply_markup=markup)
     for i, chunk in enumerate(rest, 1):
-        await message.answer(md_to_html(chunk), parse_mode="HTML", reply_markup=buttons if i == len(rest) else None)
+        await message.answer(md_to_html(chunk), parse_mode="HTML", reply_markup=keyboard if i == len(rest) else None)
+    return True
 
 
 @router.callback_query(OnboardingCallback.filter())
