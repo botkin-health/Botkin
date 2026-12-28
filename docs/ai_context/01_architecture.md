@@ -72,7 +72,7 @@
 |---|---|
 | `commands.py` | Команды `/start /day /week /vitamins /help /setup /activity /burn /targets /status /share /report /doctor_report /health_token /whoop /meal_reminders` + админские `/block /unblock /users /cache_*` |
 | `text.py` | Любое текстовое сообщение → LLM router → диспатч в food/supplement/weight handler ИЛИ в BotkinClaw (`core.agent_chat.ask_agent`), если сообщение не распознано как трекинг. Также распознаёт префикс «план:»/«планирую» (`core/food/plan_prefix.py`) для режима план→факт (#407) |
-| `photo.py` | Фото: меню → vision OCR / еда → vision GPT-4o / весы → OCR weight / follow-up вопросы → BotkinClaw |
+| `photo.py` | Фото: меню → vision OCR / еда → vision GPT-4o / весы → карточка подтверждения (OCR weight — только если роутер увидел вес или не ответил) / follow-up вопросы → BotkinClaw |
 | `voice.py` | Голос → AssemblyAI транскрипт → text.py ИЛИ BotkinClaw |
 | `callbacks.py` | Inline-кнопки подтверждения «Сохранить»/«Отмена» |
 | `doc_upload.py` | `/doc` — загрузка своего анализа/заключения (фото/PDF) → LLM-извлечение → превью → запись в `blood_tests` + KB-архив |

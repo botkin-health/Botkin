@@ -12,6 +12,7 @@ from aiogram.exceptions import TelegramBadRequest
 
 from core.health.blood_pressure import bp_recheck_message, is_plausible_bp  # noqa: E402
 from core.infra.tz import now_in_user_tz  # noqa: E402  (время в TZ пользователя)
+from datetime import datetime
 from pathlib import Path
 import asyncio
 import contextvars
@@ -146,6 +147,42 @@ def _bind_meal_card(user_state: UserState, card: Any) -> None:
         state_manager.set_state(user_state.user_id, user_state)
 
 
+async def _read_scale_photos(photo_paths: list, api_key: Optional[str], caption: Optional[str]) -> tuple[list, list]:
+    """Прочитать весы на каждом фото отдельно → (данные весов, остальные фото)."""
+    from core.vision.ocr_weight import parse_weight_screenshot
+
+    weights, rest = [], []
+    for path in photo_paths:
+        try:
+            data = await asyncio.to_thread(parse_weight_screenshot, [Path(path)], api_key, description=caption or "")
+        except Exception as e:
+            logger.error(f"Ошибка чтения весов на фото: {e}")
+            data = None
+        if data and data.get("weight"):
+            weights.append(data)
+        else:
+            rest.append(path)
+    return weights, rest
+
+
+def _weight_date(raw: Any, caption: Optional[str], user_id: int) -> tuple[str, str]:
+    """Дата замера → (для save_weight_to_db, для карточки).
+
+    Нет даты на экране — берём из подписи («вчера»), иначе сейчас в TZ пользователя.
+    """
+    try:
+        on_screen = datetime.fromisoformat(str(raw))
+        return on_screen.isoformat(), on_screen.strftime("%d.%m.%Y")
+    except ValueError:
+        pass
+    from handlers.text import extract_date_from_text
+    from helpers.db_save import user_measured_at
+
+    caption_date, _ = extract_date_from_text(caption or "", user_tz=now_in_user_tz(user_id).tzinfo)
+    measured_at = user_measured_at(user_id, caption_date)
+    return measured_at.isoformat(), measured_at.strftime("%d.%m.%Y") if caption_date else "Сегодня"
+
+
 async def process_photos_list(
     message: Message, photo_paths: List[Path], media_group_id: str = None, state: FSMContext = None
 ):
@@ -193,32 +230,50 @@ async def process_photos_list(
     if user_state and user_state.data.get("caption"):
         caption = user_state.data.get("caption")
 
-    from core.vision.ocr_weight import parse_weight_screenshot
+    from core.llm.router import analyze_message
 
-    recognized_weights = []
-    remaining_photos = []  # Фото, которые не распознались как весы
-
-    # Проходим по всем фото и ищем весы
-    for idx, ph_path in enumerate(photo_paths):
+    async def _route(paths: list) -> Optional[dict]:
+        """Роутер по фото; None — не ответил (сеть/лимит/ошибка)."""
         try:
-            # Пробуем распознать как весы (по одному)
-            weight_data = parse_weight_screenshot([ph_path], api_key, description=caption or "")
-
-            if weight_data and weight_data.get("weight"):
-                logger.info(f"⚖️ Фото {idx + 1}: Распознан вес {weight_data.get('weight')} кг")
-                recognized_weights.append(weight_data)
-            else:
-                remaining_photos.append(ph_path)
-
+            return await asyncio.get_running_loop().run_in_executor(
+                None,
+                contextvars.copy_context().run,
+                lambda: analyze_message(
+                    text=(caption or "").strip() or "Что на фото? Название продукта или блюда, вес и КБЖУ.",
+                    image_paths=[Path(p) for p in paths],
+                    user_id=int(user_id),
+                ),
+            )
         except Exception as e:
-            logger.error(f"Ошибка при проверке весов на фото {idx + 1}: {e}")
-            remaining_photos.append(ph_path)
+            logger.warning(f"LLM по фото не сработал, fallback на parse_menu_photo: {e}")
+            return None
+
+    router_result = await _route(photo_paths)
+
+    # Весы читаем отдельным OCR, только если роутер сам увидел вес или не ответил:
+    # запрос «это весы?» перед каждым фото стоил ~2 с и за 706 фото не нашёл ничего.
+    # OCR нужен ради времени замера, состава тела и альбома из нескольких скринов.
+    recognized_weights = []
+    remaining_photos = list(photo_paths)
+    if not router_result or router_result.get("type") == "weight":
+        recognized_weights, remaining_photos = await _read_scale_photos(photo_paths, api_key, caption)
+        if router_result and not recognized_weights:
+            data = router_result.get("data") or {}
+            weight = _safe_float(data.get("weight"))
+            if weight is not None and 20 <= weight <= 400:
+                recognized_weights = [{**data, "weight": weight, "water": data.get("water_percent")}]
+                remaining_photos = []
+            else:
+                router_result = {**router_result, "type": "other"}
+        elif router_result and remaining_photos:
+            router_result = await _route(remaining_photos)
 
     # Если нашли весы - формируем отчет
     if recognized_weights:
-        w_response_lines = ["⚖️ <b>Данные весов сохранены!</b>\n"]
+        w_response_lines = ["⚖️ <b>Распознал вес</b>\n"]
         for i, wd in enumerate(recognized_weights, 1):
-            line = f"{i}. 📅 <b>{wd.get('date', 'Сегодня')}</b>: 🏋️‍♂️ <b>{wd.get('weight')} кг</b>"
+            wd["date"], date_label = _weight_date(wd.get("date"), caption, int(user_id))
+            line = f"{i}. 📅 <b>{date_label}</b>: 🏋️‍♂️ <b>{wd.get('weight')} кг</b>"
             if wd.get("body_fat"):
                 line += f", 💧 {wd.get('body_fat')}%"
             w_response_lines.append(line)
@@ -271,22 +326,10 @@ async def process_photos_list(
     photo_paths = remaining_photos
     photo_count = len(photo_paths)
 
-    # Сначала пробуем лучшую модель (LLM) по фото — единый путь для распознавания
+    # Ответ роутера по фото — основной путь распознавания
     menu_data = None
-    router_result = None
-    from core.llm.router import analyze_message
 
     try:
-        paths_for_llm = [Path(p) for p in photo_paths] if isinstance(photo_paths[0], str) else photo_paths
-        prompt_text = (caption or "").strip() or "Что на фото? Название продукта или блюда, вес и КБЖУ."
-        import asyncio
-
-        loop = asyncio.get_running_loop()
-        router_result = await loop.run_in_executor(
-            None,
-            contextvars.copy_context().run,
-            lambda: analyze_message(text=prompt_text, image_paths=paths_for_llm, user_id=int(user_id)),
-        )
         if router_result and router_result.get("type") == "food" and router_result.get("data"):
             menu_data = menu_data_from_router_data(router_result["data"])
             if menu_data and (menu_data.get("calories") or menu_data.get("protein") is not None):
@@ -296,7 +339,7 @@ async def process_photos_list(
                 logger.info(f"LLM по фото вернул type={router_result.get('type')}, не еда")
             else:
                 logger.warning("LLM по фото вернул None (сеть/лимит/ошибка)")
-        # Витамины и весы — не считать едой, обработать сразу
+        # Витамины — не считать едой, обработать сразу
         if router_result and router_result.get("type") == "vitamins":
             data = router_result.get("data", {})
             items = data.get("items", [])
@@ -336,25 +379,6 @@ async def process_photos_list(
                     parse_mode="HTML",
                     reply_markup=s_builder.as_markup(),
                 )
-                return
-        if router_result and router_result.get("type") == "weight":
-            data = router_result.get("data", {})
-            w_val = data.get("weight")
-            if w_val is not None:
-                from helpers.db_save import save_weight_to_db
-
-                telegram_user_id = int(message.from_user.id)
-                # Передаём весь dict data чтобы сохранилась дата из LLM/OCR ответа
-                weight_data_to_save = {**data, "source": "llm_photo"}
-                if save_weight_to_db(weight_data_to_save, user_id=telegram_user_id):
-                    date_label = data.get("date") or "сегодня"
-                    await processing_msg.edit_text(
-                        f"⚖️ <b>Вес:</b> {w_val} кг\n📅 Дата: {date_label}\n✅ Записано", parse_mode="HTML"
-                    )
-                else:
-                    await processing_msg.edit_text(
-                        f"⚖️ Распознано: {w_val} кг (сохранение не удалось)", parse_mode="HTML"
-                    )
                 return
         # 🩺 BP (task #53): LLM распознал фото тонометра или текст замера АД.
         # Прецедент 25.05.2026: пользователь прислал фото тонометра + текст "151/92 пульс 65" —
@@ -405,7 +429,7 @@ async def process_photos_list(
                 await processing_msg.edit_text(bp_recheck_message(sys_v, dia_v), parse_mode=None)
                 return
     except Exception as e:
-        logger.warning(f"LLM по фото не сработал, fallback на parse_menu_photo: {e}")
+        logger.warning(f"Не обработал ответ LLM по фото, fallback на parse_menu_photo: {e}")
 
     # #440: роутер уверенно сказал «не еда» (medical/other/weight/vitamins/bp/
     # body_measurements) — legacy-цепочку ChatGPT Vision → Gemini → OCR не гоняем:
