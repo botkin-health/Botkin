@@ -2249,8 +2249,17 @@ async def _process_meal_confirmation(callback: CallbackQuery, callback_data: Mea
     )
 
     if not user_state or user_state.state != "waiting_confirmation":
-        await callback.answer("⚠️ Состояние истекло. Отправьте фото заново.", show_alert=True)
-        await callback.message.delete()
+        # Сюда попадает и запоздавшее второе нажатие «Сохранить», когда еда уже в
+        # журнале: удаление стирало подтверждение «✅ …», а совет прислать фото
+        # заново вёл к дублю. Поэтому текст оставляем и отправляем свериться с /day.
+        await callback.answer(
+            "⚠️ Эта карточка уже обработана или устарела. Проверь журнал: /day. Если еды там нет, отправь её ещё раз.",
+            show_alert=True,
+        )
+        try:
+            await callback.message.edit_reply_markup(reply_markup=None)
+        except TelegramBadRequest:
+            pass  # кнопок уже нет
         return
 
     # Состояние уже принадлежит более новой карточке: старая кнопка не должна ни

@@ -33,19 +33,9 @@ jobs:
           pip install -r requirements.txt
 
       - name: Run pytest
-        # Excluded tests are pre-existing issues unrelated to onboarding pipeline.
-        # See docs/ai_context/AI_CHANGELOG.md or open a follow-up issue when
-        # touching the relevant area.
-        #
-        # tests/integration/         — onboarding_wizard flakes (aiogram state)
-        # tests/test_nutrition_parsing.py — requires live OpenAI API (cost+flake)
-        # Бывшие deselect'ы убраны 11.06.2026: log_meal_text_* замоканы,
-        # test_user_has_cohort_field давно починен. Dummy-ключи ставит
-        # tests/conftest.py (autouse) — env-блок здесь больше не обязателен.
-        run: |
-          pytest tests/ -v \
-            --ignore=tests/integration \
-            --ignore=tests/test_nutrition_parsing.py
+        # Без базы, сети и ключей. integration, e2e и live исключает addopts в
+        # pyproject.toml; первые два гоняет job «postgres» ниже.
+        run: pytest tests/ -q --durations=10
 
   ruff:
     name: ruff (lint)
@@ -71,8 +61,8 @@ jobs:
       - name: Format check
         run: ruff format --check .
 
-  alembic:
-    name: alembic (round-trip)
+  postgres:
+    name: postgres (миграции, integration, e2e)
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
@@ -117,10 +107,12 @@ jobs:
       - name: Check (ORM == применённая схема, дифф пуст)
         run: alembic check
 
-      - name: RLS — рантайм-роль не видит чужих строк (ADR-0014)
+      # Сквозные сценарии бота и RLS (ADR-0014) на схеме, которую только что подняли.
+      # Без базы эти тесты в CI падают, а не пропускаются (tests/support/pg.py).
+      - name: Integration и e2e
         env:
-          RLS_TEST_DATABASE_URL: postgresql://healthvault:postgres@localhost:5432/healthvault
-        run: pytest tests/integration/test_rls_runtime_role.py -v
+          TEST_POSTGRES_URL: postgresql://healthvault:postgres@localhost:5432/healthvault
+        run: pytest tests/integration tests/e2e -m "integration or e2e" -v --durations=10
 
       - name: Round-trip (downgrade base -> upgrade head)
         run: |

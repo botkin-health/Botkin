@@ -1,8 +1,8 @@
-# tests/integration/test_onboarding_wizard.py
+# tests/test_onboarding_wizard.py
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "telegram-bot"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "telegram-bot"))
 
 import pytest
 from unittest.mock import patch, AsyncMock, MagicMock

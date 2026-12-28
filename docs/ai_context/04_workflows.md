@@ -11,7 +11,7 @@
 1. **Сначала grep, потом код.** Почти всё уже написано — `grep -rn 'thing' .` экономит часы.
 2. **Один коммит = одна логическая задача.** Не миксовать рефакторинг и фичу.
 3. **AI_CHANGELOG.md обновлять при завершении** любой непустой задачи (файл локальный, не коммитится — см. `.gitignore`).
-4. **Тесты перед commit:** `PYTHONPATH=. pytest tests/ -v --ignore=tests/integration --ignore=tests/test_nutrition_parsing.py`. Должно быть 0 failed.
+4. **Тесты перед commit:** `PYTHONPATH=. pytest tests/ -v`. Должно быть 0 failed.
 5. **Pre-commit hook сам форматирует Python через ruff** — если коммит «упал» из-за форматирования, просто `git add -A && git commit` ещё раз.
 6. **Никогда `git add -A`** — рядом с кодом живут сознательно незакоммиченные файлы; стейджить только свои пути.
 
@@ -139,23 +139,18 @@ ls -t data/backups/healthvault_backup_*.sql | tail -n +8 | xargs rm -f
 ## 7. Прогнать тесты
 
 ```bash
-# Полный набор unit-тестов (integration и live LLM исключены по умолчанию)
-PYTHONPATH=. pytest tests/ -v \
-  --ignore=tests/integration \
-  --ignore=tests/test_nutrition_parsing.py
+# Обычный набор (integration, e2e и live LLM исключены в pyproject.toml)
+PYTHONPATH=. pytest tests/ -v
 
 # Один файл / один тест
 PYTHONPATH=. pytest tests/test_nutrition_logic.py -v
 PYTHONPATH=. pytest tests/test_plan_prefix.py::test_plan_colon -v
 
-# Integration-тесты (RLS, onboarding wizard, Telegram router, audit trail) — отдельно, требуют реального Postgres
-PYTHONPATH=. pytest tests/integration/ -v
-
-# Live LLM / nutrition parsing тесты (стоят токены — запускать осознанно)
-PYTHONPATH=. pytest tests/test_nutrition_parsing.py -v
+# integration и e2e на временном Postgres (нужен Docker)
+make test-db
 ```
 
-Env-переменные для юнит-тестов не нужны: dummy-ключи ставит `tests/conftest.py` (`setdefault` + autouse-фикстура, защищающая от реальных LLM-вызовов за деньги); `DATABASE_URL` не нужна — `conftest.py` создаёт in-memory SQLite. Integration-тесты (`tests/integration/test_rls_isolation.py` и др.) реально бьют по RLS-политикам Postgres — им нужна настоящая БД.
+Env-переменные для юнит-тестов не нужны: dummy-ключи ставит `tests/conftest.py` (`setdefault` + autouse-фикстура, защищающая от реальных LLM-вызовов за деньги); `DATABASE_URL` не нужна — `conftest.py` создаёт in-memory SQLite. Интеграционным и сквозным тестам нужен временный Postgres — см. [docs/testing.md](../testing.md).
 
 ---
 

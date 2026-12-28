@@ -7,6 +7,7 @@
 | Пользоваться ботом | [Руководство](user_guide/ru/README.md) |
 | Запустить у себя | [self-hosting.md](self-hosting.md) |
 | Внести изменение | [CONTRIBUTING.md](../CONTRIBUTING.md), [getting-started.md](getting-started.md) |
+| Запустить тесты и понять, что они ловят | [testing.md](testing.md) |
 | Понять, куда движется проект | [vision.md](architecture/vision.md), [ROADMAP.md](ROADMAP.md) |
 
 ## Как устроено

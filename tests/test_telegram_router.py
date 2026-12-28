@@ -8,14 +8,23 @@ where BotkinClaw (in-process AI agent) lives.
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "telegram-bot"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "telegram-bot"))
 
+import pytest
 from fastapi.testclient import TestClient
 from unittest.mock import patch, AsyncMock, MagicMock
 
 from webhook.apple_health import app
 
-client = TestClient(app)
+SECRET = "test-webhook-secret"
+client = TestClient(app, headers={"X-Telegram-Bot-Api-Secret-Token": SECRET})
+
+
+@pytest.fixture(autouse=True)
+def _webhook_secret(monkeypatch):
+    # Без секрета вебхук отвечает 503 (fail-closed) — тесты молча протухли, пока
+    # файл был исключён из CI.
+    monkeypatch.setenv("TELEGRAM_WEBHOOK_SECRET", SECRET)
 
 
 def _tg_payload(from_id: int, text: str = None, has_photo: bool = False, has_voice: bool = False):

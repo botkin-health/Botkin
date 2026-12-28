@@ -1,0 +1,11 @@
+{
+  "_comment": "Маленький справочник для tests/test_nutrition_parsing.py. Округлённые табличные значения на 100 г, не выгрузка рабочего справочника.",
+  "products": {
+    "куриное филе": {"calories_per_100g": 113, "protein_per_100g": 23.6, "fats_per_100g": 1.9, "carbs_per_100g": 0.4, "aliases": ["курица", "куриная грудка"]},
+    "гречка": {"calories_per_100g": 110, "protein_per_100g": 4.2, "fats_per_100g": 1.1, "carbs_per_100g": 21.3, "aliases": ["гречка готовая", "гречка отварная"]},
+    "яйцо": {"calories_per_100g": 143, "protein_per_100g": 12.6, "fats_per_100g": 9.5, "carbs_per_100g": 0.7, "aliases": []},
+    "американо": {"calories_per_100g": 2, "protein_per_100g": 0.1, "fats_per_100g": 0.0, "carbs_per_100g": 0.3, "aliases": []},
+    "латте": {"calories_per_100g": 56, "protein_per_100g": 2.9, "fats_per_100g": 3.0, "carbs_per_100g": 4.7, "aliases": []},
+    "батончик bombbar": {"calories_per_100g": 361, "protein_per_100g": 25, "fats_per_100g": 16.65, "carbs_per_100g": 9.35, "weight_g": 40, "aliases": ["bombbar", "бомббар", "батончик бомббар", "bombbar протеиновый батончик"]}
+  }
+}
