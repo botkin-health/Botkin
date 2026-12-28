@@ -1742,8 +1742,7 @@ class UserSettingsSchema(BaseModel):
     supplement_reminder_time: str = "08:00"  # HH:MM string
     supplements: List[SupplementItem] = []
     # Поле живёт в users.agent_review_consent, не в user_settings — это
-    # privacy-флаг, а не UI-настройка. Принимаем тут чтобы мини-апп мог
-    # сохранять весь профиль одним POST'ом.
+    # privacy-флаг, а не UI-настройка.
     agent_review_consent: Optional[bool] = None
 
 
@@ -1816,36 +1815,31 @@ async def save_settings(payload: UserSettingsSchema, tg_user: dict = Depends(get
     if not user_id:
         raise HTTPException(status_code=400, detail="No user id in initData")
 
-    twd = None
-    if payload.target_weight_date:
+    # Пишем только присланные поля. Иначе устаревшее окно мини-приложения,
+    # сохраняя вес, вернуло бы старые значения остальных настроек.
+    # exclude_none у добавок: items без дозы не несут "dose": null.
+    fields = payload.model_dump(exclude_unset=True, exclude={"agent_review_consent", "supplements"})
+    if "supplements" in payload.model_fields_set:
+        fields["supplements"] = [s.model_dump(exclude_none=True) for s in payload.supplements]
+
+    if "target_weight_date" in fields:
         try:
-            twd = date_cls.fromisoformat(payload.target_weight_date)
+            raw_date = fields["target_weight_date"]
+            fields["target_weight_date"] = date_cls.fromisoformat(raw_date) if raw_date else None
         except ValueError:
             raise HTTPException(status_code=400, detail="Invalid target_weight_date format, use YYYY-MM-DD")
 
-    try:
-        h, m = payload.supplement_reminder_time.split(":")
-        reminder_time = time_cls(int(h), int(m))
-    except Exception:
-        raise HTTPException(status_code=400, detail="Invalid supplement_reminder_time, use HH:MM")
-
-    # exclude_none keeps the JSON tidy: items без дозы не несут "dose": null.
-    supplements_list = [s.model_dump(exclude_none=True) for s in payload.supplements]
+    if "supplement_reminder_time" in fields:
+        try:
+            h, m = fields["supplement_reminder_time"].split(":")
+            fields["supplement_reminder_time"] = time_cls(int(h), int(m))
+        except Exception:
+            raise HTTPException(status_code=400, detail="Invalid supplement_reminder_time, use HH:MM")
 
     db = SessionLocal()
     try:
-        upsert_user_settings(
-            db,
-            user_id=user_id,
-            show_calorie_budget_bar=payload.show_calorie_budget_bar,
-            bmr_override=payload.bmr_override,
-            target_weight_kg=payload.target_weight_kg,
-            target_weight_date=twd,
-            calorie_goal_pct=payload.calorie_goal_pct,
-            supplement_reminders_enabled=payload.supplement_reminders_enabled,
-            supplement_reminder_time=reminder_time,
-            supplements=supplements_list,
-        )
+        if fields:
+            upsert_user_settings(db, user_id=user_id, **fields)
 
         # agent_review_consent живёт на users, не user_settings — обновляем
         # отдельным UPDATE'ом, только если поле явно пришло в payload.

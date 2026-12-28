@@ -142,14 +142,27 @@ function showAutosavePill(ok, retrying = false) {
   if (ok) autosaveTimer = setTimeout(() => pill.classList.remove('show'), 1500);
 }
 
+// Изменённые, но ещё не сохранённые поля. Отправляем только их: полный settings
+// из давно открытого окна вернул бы на сервер чужие старые значения, в том числе
+// отозванное согласие на просмотр диалогов.
+const _unsaved = {};
+
 async function autosave(patch) {
   Object.assign(settings, patch);
+  Object.assign(_unsaved, patch);
   clearTimeout(_retryTimer);
-  const send = () => fetch(API, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: 'tma ' + tg.initData },
-    body: JSON.stringify(settings),
-  }).then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); });
+  const send = async () => {
+    const sent = {};
+    for (const key in _unsaved) sent[key] = JSON.stringify(_unsaved[key]);
+    const r = await fetch(API, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'tma ' + tg.initData },
+      body: JSON.stringify(_unsaved),
+    });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    // Поле, изменённое снова за время запроса, остаётся в очереди.
+    for (const key in sent) if (JSON.stringify(_unsaved[key]) === sent[key]) delete _unsaved[key];
+  };
   try {
     await send();
     showAutosavePill(true);
