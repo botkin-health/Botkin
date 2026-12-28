@@ -211,6 +211,14 @@ FOOD_TEXT = (
     f"{SAMPLE_CARD}\n\n"
     "Проверь её и нажми «✅ Сохранить», иначе запись пропадёт."
 )
+KB_AFTER_ANSWER = {
+    "inline_keyboard": [
+        [
+            {"text": "🍽 Записать еду", "callback_data": "onb:food"},
+            {"text": "💬 Ещё вопрос", "callback_data": "onb:ask"},
+        ]
+    ]
+}
 ASK_TEXT = "Выбери вопрос или напиши свой. А еду можно прислать в любой момент."
 
 QUESTION_BY_GOAL = {

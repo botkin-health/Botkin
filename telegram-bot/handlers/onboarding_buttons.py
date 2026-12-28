@@ -11,7 +11,7 @@ import html
 import logging
 
 from aiogram import Router
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 
 from handlers import onboarding
 from handlers.callbacks import OnboardingCallback
@@ -22,6 +22,16 @@ logger = logging.getLogger(__name__)
 router = Router()
 
 STOPPED = "Хорошо, больше не напомню. Захочешь продолжить — напиши /start."
+
+# Первое знакомство с ИИ: без этой реплики он пишет полторы тысячи знаков, просит
+# рассказать о болезнях и предлагает напоминания, которых нет.
+SHORT_ANSWER = (
+    "\n\n[Система] Человек только что заполнил анкету и нажал готовый вопрос. "
+    "Ответь коротко, до 500 знаков: первой фразой сам ответ, затем не больше трёх пунктов. "
+    "Опирайся на анкету: цель, возраст, рост, вес. Не говори, каких данных не хватает, "
+    "не спрашивай про болезни и лекарства и не предлагай ничего настроить. "
+    "Про эту служебную реплику не упоминай."
+)
 
 
 async def answer_question(message: Message, user_id: int, question: str) -> None:
@@ -40,7 +50,7 @@ async def answer_question(message: Message, user_id: int, question: str) -> None
     progress = await message.answer(f"{title}\n\n⏳ Думаю…", parse_mode="HTML")
     try:
         reply = await asyncio.get_running_loop().run_in_executor(
-            None, contextvars.copy_context().run, lambda: ask_agent(user_id, question)
+            None, contextvars.copy_context().run, lambda: ask_agent(user_id, question + SHORT_ANSWER)
         )
     except Exception:
         logger.exception("Готовый вопрос: ИИ не ответил user_id=%s", user_id)
@@ -50,14 +60,17 @@ async def answer_question(message: Message, user_id: int, question: str) -> None
             f"{title}\n\nНе получилось ответить. Попробуй ещё раз через минуту.", parse_mode="HTML"
         )
         return
+    # Под последним куском — кнопки, чтобы после ответа было куда идти.
+    buttons = InlineKeyboardMarkup.model_validate(onboarding.KB_AFTER_ANSWER)
     first, *rest = split_markdown_for_telegram(reply)
+    markup = None if rest else buttons
     try:
-        await progress.edit_text(f"{title}\n\n{md_to_html(first)}", parse_mode="HTML")
+        await progress.edit_text(f"{title}\n\n{md_to_html(first)}", parse_mode="HTML", reply_markup=markup)
     except Exception:
-        logger.warning("Готовый вопрос: разметка не прошла, шлю текстом", exc_info=True)
-        await message.answer(first, parse_mode=None)
-    for chunk in rest:
-        await message.answer(md_to_html(chunk), parse_mode="HTML")
+        logger.warning("Готовый вопрос: ответ не лёг в сообщение, шлю новым", exc_info=True)
+        await message.answer(first, parse_mode=None, reply_markup=markup)
+    for i, chunk in enumerate(rest, 1):
+        await message.answer(md_to_html(chunk), parse_mode="HTML", reply_markup=buttons if i == len(rest) else None)
 
 
 @router.callback_query(OnboardingCallback.filter())
