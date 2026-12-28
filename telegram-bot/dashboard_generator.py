@@ -818,7 +818,7 @@ def _build_payload(db: Session, user_id: int) -> dict:
     act_rows = _rows(
         db,
         """
-        SELECT date, steps, sleep_hours, hrv, stress_level, heart_rate_avg,
+        SELECT date, source, steps, sleep_hours, hrv, stress_level, heart_rate_avg,
                raw_data
         FROM activity_log
         WHERE user_id=:uid AND date >= :s AND date <= :e

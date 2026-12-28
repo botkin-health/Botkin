@@ -262,9 +262,7 @@ async def cmd_day(message: Message, user_id: int):
                 f"🎯 {target_cal} ккал — цель ({goal_label}{goal_suffix})"
             )
         else:
-            energy_line = (
-                f"🏃 {today_active_r} ккал {activity_label}\n🎯 {target_cal} ккал — цель ({goal_label}{goal_suffix})"
-            )
+            energy_line = f"🏃 {today_active_r} ккал — активность {activity_label}\n🎯 {target_cal} ккал — цель ({goal_label}{goal_suffix})"
 
         # --- Calorie bar ---
         cal_bar, cal_pct = make_block_bar(totals.calories, target_cal)
