@@ -155,7 +155,7 @@ PYTHONPATH=. pytest tests/integration/ -v
 PYTHONPATH=. pytest tests/test_nutrition_parsing.py -v
 ```
 
-Env-переменные для юнит-тестов не нужны: dummy-ключи ставит `tests/conftest.py` (`setdefault` + autouse-фикстура, защищающая от реальных LLM-вызовов за деньги); `DATABASE_URL` не нужна — `conftest.py` создаёт in-memory SQLite. Integration-тесты (`tests/integration/test_rls_isolation.py` и др.) реально бьют по RLS-политикам Postgres — им нужна настоящая БД.
+Env-переменные для юнит-тестов не нужны: dummy-ключи ставит `tests/conftest.py` (`setdefault` + autouse-фикстура, защищающая от реальных LLM-вызовов за деньги); `DATABASE_URL` не нужна — `conftest.py` создаёт in-memory SQLite. Интеграционным и сквозным тестам нужен временный Postgres — см. [docs/testing.md](../testing.md).
 
 ---
 

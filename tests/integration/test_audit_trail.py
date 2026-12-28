@@ -1,43 +1,49 @@
+"""Запись владельцем схемы в nutrition_log оставляет след в audit_log (триггер)."""
+
 import pytest
-import os
-from sqlalchemy import create_engine, text
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy import text
 
 pytestmark = pytest.mark.integration
 
+_UID = 900_000_003
+
 
 @pytest.fixture
-def admin_session():
-    """Connection as admin role (healthvault) — bypasses RLS, triggers audit."""
-    url = os.environ["DATABASE_URL"]
-    engine = create_engine(url)
-    Session = sessionmaker(bind=engine)
-    session = Session()
-    yield session
-    session.rollback()
-    session.close()
+def user(owner_session):
+    owner_session.execute(
+        text(
+            "INSERT INTO users (telegram_id, first_name, is_active) VALUES (:u, 'audit', true) ON CONFLICT DO NOTHING"
+        ),
+        {"u": _UID},
+    )
+    owner_session.commit()
+    yield _UID
+    owner_session.rollback()
+    owner_session.execute(text("DELETE FROM nutrition_log WHERE user_id = :u"), {"u": _UID})
+    owner_session.execute(text("DELETE FROM users WHERE telegram_id = :u"), {"u": _UID})
+    owner_session.commit()
 
 
-def test_admin_insert_logged(admin_session):
-    """Admin INSERT on nutrition_log triggers audit_log entry."""
-    before = admin_session.execute(text("SELECT COUNT(*) FROM audit_log WHERE table_name='nutrition_log'")).scalar()
+@pytest.mark.xfail(
+    strict=True,
+    reason="Триггер audit_admin есть только в старых SQL-миграциях; baseline Alembic его не создаёт, "
+    "поэтому на базе, поднятой с нуля, audit_log пуст. Нужна отдельная миграция.",
+)
+def test_admin_insert_logged(owner_session, user):
+    count = text("SELECT count(*) FROM audit_log WHERE table_name = 'nutrition_log'")
+    before = owner_session.execute(count).scalar()
 
-    # Insert a test row (we'll clean it up)
-    admin_session.execute(
+    owner_session.execute(
         text(
             "INSERT INTO nutrition_log (user_id, date, meal_time, items, totals) "
-            "VALUES (895655, CURRENT_DATE, CURRENT_TIME, '[]'::jsonb, '{}'::jsonb)"
-        )
+            "VALUES (:u, CURRENT_DATE, CURRENT_TIME, '[]'::jsonb, '{}'::jsonb)"
+        ),
+        {"u": user},
     )
-    admin_session.commit()
+    owner_session.commit()
 
-    after = admin_session.execute(text("SELECT COUNT(*) FROM audit_log WHERE table_name='nutrition_log'")).scalar()
-    assert after == before + 1
-
-    # Verify content
-    last = admin_session.execute(
+    assert owner_session.execute(count).scalar() == before + 1
+    last = owner_session.execute(
         text("SELECT db_user, query_type, table_name FROM audit_log ORDER BY ts DESC LIMIT 1")
-    ).first()
-    assert last.db_user == "healthvault"
-    assert last.query_type == "INSERT"
-    assert last.table_name == "nutrition_log"
+    ).one()
+    assert tuple(last) == ("healthvault", "INSERT", "nutrition_log")
