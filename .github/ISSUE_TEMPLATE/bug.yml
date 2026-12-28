@@ -1,0 +1,27 @@
+name: Bug / Ошибка
+description: Something works incorrectly / Что-то работает неправильно
+labels: [bug, needs-triage]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. Do not include real names, health values, lab documents or Telegram IDs.
+        Это публичная страница. Не прикладывай имена, анализы, документы и Telegram ID.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened? / Что случилось?
+      description: What you did, what you expected, what you got. / Что сделал, что ожидал, что получил.
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where? / Где?
+      options: [Bot chat, Mini app, Dashboard, Device sync, AI agent, Self-hosting, Other]
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit (self-hosted) / Версия

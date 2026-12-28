@@ -366,7 +366,7 @@ python3 scripts/import_zepp_api.py --reauth
 * **Метрики**: `core/health/glucose_stats.py` — Time-in-Range (ADA/EASD пороги 3.9–10.0 ммоль/л), avg/min/max/std. Свежесть данных (`glucose_staleness`, порог 30 мин) — только для формулировки ответа, не фильтрует данные.
 * **Хранилище**: PostgreSQL `glucose_readings`. **Не показывается на публичном дашборде** — доступно только через агент (BotkinClaw/MCP), см. `03_database_schema.md` §12.
 * 💡 **Статус**: ✅ автоматизировано (ночной синк) + on-demand refresh.
-* 🛠 **Как подключить**: `/connect_cgm` в боте. Дизайн — [ADR-0005](../architecture/decisions/0005-cgm-librelinkup-integration.md), грабли региона — `docs/researches/2026-06-14-cgm-librelinkup-integration.md`.
+* 🛠 **Как подключить**: `/connect_cgm` в боте. Дизайн — [ADR-0005](../architecture/decisions/0005-cgm-librelinkup-integration.md), грабли региона — `docs/research/2026-06-14-cgm-librelinkup-integration.md`.
 
 ---
 

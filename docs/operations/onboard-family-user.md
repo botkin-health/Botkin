@@ -147,8 +147,6 @@ print(f'Sent message_id={msg_id}')
 
 ## Документы
 
-- Дизайн: [docs/superpowers/specs/2026-05-22-igor-botkin-onboarding-design.md](../superpowers/specs/2026-05-22-igor-botkin-onboarding-design.md)
-- План имплементации: [docs/superpowers/plans/2026-05-22-igor-botkin-onboarding.md](../superpowers/plans/2026-05-22-igor-botkin-onboarding.md)
 - Pack registry: [core/packs.py](../../core/packs.py)
 - Шаблон промпта: [scripts/server/agent_prompts/templates/family_active_coach.md](../../scripts/server/agent_prompts/templates/family_active_coach.md)
 - CLI: [scripts/onboard_family_user.py](../../scripts/onboard_family_user.py)

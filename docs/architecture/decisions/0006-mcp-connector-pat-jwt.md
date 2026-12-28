@@ -7,7 +7,7 @@
 **Дата:** 2026-06-28
 **Статус:** Accepted
 **Автор:** Александр Лысковский
-**Связи:** [#228](https://github.com/botkin-health/Botkin/issues/228), ресёрч `docs/researches/2026-06-28-mcp-connector.md`, [ADR-0002](0002-rejecting-nanoclaw-for-simpler-agent.md), [ADR-0003](0003-alembic-for-db-migrations.md)
+**Связи:** [#228](https://github.com/botkin-health/Botkin/issues/228), ресёрч `docs/research/2026-06-28-mcp-connector.md`, [ADR-0002](0002-rejecting-nanoclaw-for-simpler-agent.md), [ADR-0003](0003-alembic-for-db-migrations.md)
 
 ## Контекст
 
@@ -70,6 +70,6 @@ Medtronic Reveal LINQ Андрея, под который коннектор п�
 
 ## Ссылки
 
-- Ресёрч-спайк: `docs/researches/2026-06-28-mcp-connector.md`
+- Ресёрч-спайк: `docs/research/2026-06-28-mcp-connector.md`
 - MCPB manifest: https://github.com/anthropics/mcpb/blob/main/MANIFEST.md
 - Реализация: PR к [#228](https://github.com/botkin-health/Botkin/issues/228)
