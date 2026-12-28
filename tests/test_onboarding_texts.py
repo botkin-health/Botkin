@@ -68,7 +68,7 @@ def test_seven_numbered_questions():
 @pytest.mark.asyncio
 @patch("handlers.onboarding.send_message", new_callable=AsyncMock)
 async def test_greeting_escapes_name(mock_send):
-    await ob._send_greeting_and_first_question(1, MagicMock(first_name="<Аня>"))
+    await ob._send_greeting(1, MagicMock(first_name="<Аня>"))
     assert "Привет, &lt;Аня&gt;!" in mock_send.call_args.args[1]
 
 
