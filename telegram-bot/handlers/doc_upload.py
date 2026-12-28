@@ -40,6 +40,7 @@ from handlers.doc_queue import (
     format_progress_prefix,
     format_skip_summary,
     gather_source_files,
+    make_item,
     pluralize_docs,
     pop_next_loadable,
     queue_lock,
@@ -872,13 +873,15 @@ async def cmd_cancel(message: Message, state: FSMContext) -> None:
 
 
 @router.message(DocUpload.waiting, F.document | F.photo)
-async def doc_received(message: Message, state: FSMContext, album: list = None) -> None:
+async def doc_received(message: Message, state: FSMContext, album: list = None, auto: bool = False) -> None:
     """Обрабатывает входящий файл (или несколько — альбом/ZIP) в режиме /doc.
 
     issue #499: раньше альбом из нескольких файлов отбивался целиком, а ZIP
     (так Windows пакует группу файлов для пересылки) не распознавался вовсе.
     Теперь всё собирается в очередь и разбирается по одному, с прогрессом
     «документ N из M» — остальное берёт на себя `handlers.doc_queue`.
+
+    `auto` — файлы пришли просто в чат, без /doc (см. `run_doc_pipeline`).
     """
     user_id = message.from_user.id
     sources = album if album else [message]
@@ -903,6 +906,24 @@ async def doc_received(message: Message, state: FSMContext, album: list = None) 
     if notes:
         await message.answer("\n".join(notes))
 
+    await start_doc_queue(message, state, gathered.items, auto=auto)
+
+
+async def start_doc_queue(
+    message: Message,
+    state: FSMContext,
+    items: list[dict[str, Any]],
+    *,
+    auto: bool = False,
+    question: Optional[str] = None,
+    processing_msg: Optional[Message] = None,
+) -> None:
+    """Ставит файлы в очередь и начинает разбор первого.
+
+    Общий вход для /doc и для нескольких страниц анализа, присланных просто в чат.
+    """
+    user_id = message.from_user.id
+
     # Issue #516 доп. (дефект А, независимый ревьюер): webhook обрабатывает
     # апдейты параллельно, и Dispatcher не изолирует события одного
     # пользователя друг от друга. Раньше здесь БЕЗУСЛОВНО перезаписывалось
@@ -923,9 +944,9 @@ async def doc_received(message: Message, state: FSMContext, album: list = None) 
         session_active = has_pending or bool(existing_queue)
         existing_total = (data.get("queue_total") or (len(existing_queue) + 1)) if session_active else 0
 
-        staged_new = [stage_queue_item(user_id, item) for item in gathered.items]
+        staged_new = [stage_queue_item(user_id, item) for item in items]
         new_queue = existing_queue + staged_new
-        new_total = existing_total + len(gathered.items)
+        new_total = existing_total + len(items)
 
         start_now = None
         if session_active:
@@ -945,10 +966,8 @@ async def doc_received(message: Message, state: FSMContext, album: list = None) 
                 await state.update_data(queue=rest, queue_total=new_total)
 
     if session_active:
-        word = pluralize_docs(len(gathered.items))
-        await message.answer(
-            f"➕ Добавил ещё {len(gathered.items)} {word} в очередь — дойдёт черёд, разберу по одному."
-        )
+        word = pluralize_docs(len(items))
+        await message.answer(f"➕ Добавил ещё {len(items)} {word} в очередь — дойдёт черёд, разберу по одному.")
         return
 
     if start_now is None:
@@ -976,7 +995,34 @@ async def doc_received(message: Message, state: FSMContext, album: list = None) 
         is_pdf=is_pdf,
         intro=intro,
         progress=progress,
+        auto=auto,
+        question=question,
+        processing_msg=processing_msg,
     )
+
+
+async def queue_photo_pages(
+    message: Message,
+    state: FSMContext,
+    photo_paths: list,
+    *,
+    question: Optional[str] = None,
+    processing_msg: Optional[Message] = None,
+) -> bool:
+    """Несколько фото анализа, присланных без /doc → очередь. False — ни одно не прочиталось."""
+    items = []
+    for path in map(Path, photo_paths):
+        try:
+            content = path.read_bytes()
+        except OSError:
+            logger.exception("Не удалось прочитать фото для очереди документов (user %s)", message.from_user.id)
+            continue
+        if content:
+            items.append(make_item(content, path.suffix or ".jpg", False, path.name))
+    if not items:
+        return False
+    await start_doc_queue(message, state, items, auto=True, question=question, processing_msg=processing_msg)
+    return True
 
 
 @router.callback_query(DocUpload.waiting, F.data.in_({"docup_save", "docup_cancel"}))

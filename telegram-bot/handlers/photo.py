@@ -741,14 +741,10 @@ async def process_photos_list(
         routed_to_doc_pipeline = False
         if photo_paths and state is not None and route_to_doc_pipeline:
             if len(photo_paths) > 1:
-                multi_text = (
-                    "📎 Пришли, пожалуйста, документы по одному — так надёжнее, я смогу их правильно распознать."
-                )
-                if processing_msg:
-                    await processing_msg.edit_text(multi_text)
-                else:
-                    await message.answer(multi_text)
-                return
+                from handlers.doc_upload import queue_photo_pages
+
+                if await queue_photo_pages(message, state, photo_paths, processing_msg=processing_msg):
+                    return
             first_photo = Path(photo_paths[0])
             try:
                 doc_content = first_photo.read_bytes()
@@ -764,7 +760,7 @@ async def process_photos_list(
                     content=doc_content,
                     ext=first_photo.suffix or ".jpg",
                     is_pdf=False,
-                    intro="📎 Похоже на медицинский документ — читаю как /doc.",
+                    intro="📎 Похоже на медицинский документ — читаю.",
                     processing_msg=processing_msg,
                     auto=True,
                 )
@@ -1011,8 +1007,7 @@ async def handle_document_image(message: Message, album: list = None, state: FSM
     # одного тут же затирался pending следующего (общий FSM-state на юзера).
     # "Похоже на анализ" нельзя определить без скачивания и извлечения текста,
     # поэтому скачиваем и проверяем ВСЕ PDF альбома заранее; если кандидатов
-    # на doc-пайплайн больше одного — просим прислать по одному, зеркаля guard
-    # уже применяемый в process_photos_list/doc_received для этого же случая.
+    # на doc-пайплайн больше одного — весь альбом идёт в очередь, как в /doc.
     # `pdf_cache` переиспользуется ниже в основном цикле, чтобы не скачивать
     # и не парсить те же PDF повторно.
     pdf_cache: dict[int, tuple[Optional[Path], str]] = {}
@@ -1034,9 +1029,9 @@ async def handle_document_image(message: Message, album: list = None, state: FSM
                 medical_candidates += 1
 
         if medical_candidates > 1:
-            await message.answer(
-                "📎 Пришли, пожалуйста, документы по одному — так надёжнее, я смогу их правильно распознать."
-            )
+            from handlers.doc_upload import doc_received
+
+            await doc_received(message, state, album=messages_to_process, auto=True)
             return
 
     for idx, msg in enumerate(messages_to_process):
@@ -1154,7 +1149,7 @@ async def handle_document_image(message: Message, album: list = None, state: FSM
                     content=pdf_path.read_bytes(),
                     ext=".pdf",
                     is_pdf=True,
-                    intro="📄 Похоже на анализ или заключение — читаю как /doc.",
+                    intro="📄 Похоже на анализ или заключение — читаю.",
                     auto=True,
                 )
                 continue
@@ -1714,6 +1709,13 @@ async def handle_description(
             route_to_doc_pipeline = is_medical_document(router_result)
             log_doc_routing_decision(router_result, route_to_doc_pipeline)
             if photo_paths and state is not None and route_to_doc_pipeline:
+                if len(photo_paths) > 1:
+                    from handlers.doc_upload import queue_photo_pages
+
+                    if await queue_photo_pages(
+                        message, state, photo_paths, question=full_description, processing_msg=processing_message
+                    ):
+                        return
                 first_photo = Path(photo_paths[0])
                 try:
                     doc_content = first_photo.read_bytes()
@@ -1734,7 +1736,7 @@ async def handle_description(
                         content=doc_content,
                         ext=first_photo.suffix or ".jpg",
                         is_pdf=False,
-                        intro="📎 Похоже на медицинский документ — читаю как /doc.",
+                        intro="📎 Похоже на медицинский документ — читаю.",
                         processing_msg=processing_message,
                         auto=True,
                         question=full_description,
