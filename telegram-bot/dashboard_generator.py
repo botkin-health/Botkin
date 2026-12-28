@@ -2160,7 +2160,7 @@ def _build_payload(db: Session, user_id: int) -> dict:
 
     def _avg_scores(scores):
         s = [x for x in scores if x is not None]
-        return round(sum(s) / len(s)) if s else 0
+        return round(sum(s) / len(s)) if s else None
 
     radar = {
         "Метаболизм": _avg_scores(
@@ -2223,8 +2223,8 @@ def _build_payload(db: Session, user_id: int) -> dict:
     if _sleep_score is not None:
         radar["Сон"] = _sleep_score
 
-    # Для систем без данных — None → убираем из подсчёта overall
-    radar = {k: v for k, v in radar.items() if v > 0}
+    # None — данных нет, такую ось убираем. Честный ноль (всё вне нормы) остаётся и снижает итог.
+    radar = {k: v for k, v in radar.items() if v is not None}
     radar_vals = list(radar.values())
     overall_score = round(sum(radar_vals) / len(radar_vals)) if radar_vals else 0
 

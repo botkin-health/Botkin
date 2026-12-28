@@ -456,9 +456,9 @@ html.embed { overflow-x: hidden; }
     <div class="sub" id="hp-sub"></div>
   </a>
   <a href="#medical-section" class="card card-link" title="Перейти к таблице биомаркеров ↓">
-    <div class="card-label"><span class="status ok"></span>Баланс биомаркеров <span class="card-link-arrow">↓</span></div>
+    <div class="card-label"><span class="status ok"></span>Общий баланс <span class="card-link-arrow">↓</span></div>
     <div class="big-number g" id="h-score">—</div>
-    <div class="sub" id="h-score-sub">% маркеров в оптимуме</div>
+    <div class="sub" id="h-score-sub">пока нет данных</div>
   </a>
 </div>
 
@@ -845,17 +845,13 @@ if (muscleEl) muscleEl.textContent = mlast != null ? mlast.toFixed(1) : '—';
     subEl.innerHTML = sub;
   }
 })();
-document.getElementById('h-score').textContent = D.overall_score > 0 ? D.overall_score + '/100' : '?';
-// Динамическая подпись: реальное число осей radar (биомаркеры + питание/активность/сон если есть)
+document.getElementById('h-score').textContent = Object.keys(D.radar || {}).length ? D.overall_score + '/100' : '—';
+// Подпись: из каких осей сложилась оценка (биомаркеры, питание, активность, сон)
 (function() {
-  const radarKeys = D.radar ? Object.keys(D.radar).filter(k => D.radar[k] > 0) : [];
-  const n = radarKeys.length;
+  const radarKeys = Object.keys(D.radar || {});
   const subEl = document.getElementById('h-score-sub');
-  if (subEl && n > 0) {
-    // Корректное склонение: 1 системе, 2-4 системам, 5+ системам
-    const word = (n % 10 === 1 && n % 100 !== 11) ? 'системе'
-               : ((n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14)) ? 'системам' : 'системам');
-    subEl.textContent = `% маркеров в оптимуме по ${n} ${word}`;
+  if (subEl && radarKeys.length) {
+    subEl.textContent = 'Средняя оценка: ' + radarKeys.join(', ').toLowerCase();
   }
 })();
 
