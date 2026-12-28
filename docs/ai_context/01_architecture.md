@@ -82,7 +82,7 @@
 | `feedback.py` | `/feedback` — инбокс обратной связи (#188) |
 | `food_audit.py` | `/food_audit` — аудит пищевого пайплайна |
 | `persona_cmd.py` | `/persona` — управление персоной BotkinClaw |
-| `onboarding_buttons.py` | Кнопки вокруг анкеты: «Начать», «Показать пример», «Продолжить», «Не напоминать». Напоминание бросившим шлёт `send_reminders.py`, правила — `core/reminders/onboarding_nudge.py` |
+| `onboarding_buttons.py` | Кнопки вокруг анкеты: «Начать», «Показать пример», «Продолжить», «Не напоминать», а после неё «Записать еду», «Спросить ИИ» и готовые вопросы. Напоминание бросившим шлёт `send_reminders.py`, правила — `core/reminders/onboarding_nudge.py` |
 | `plan_close.py` | Кнопки вечернего вопроса «план доеден целиком?» (режим план→факт, #407) |
 | `apple_health_connect.py` | Онбординг подключения Apple Health / Health Auto Export |
 | `setup.py` | `/setup` — профиль (рост/возраст/цель/BMR) |

@@ -193,6 +193,46 @@ EXAMPLE_TEXT = (
     "Попробуем на твоей еде? Сначала семь коротких вопросов."
 )
 
+# Сразу после анкеты человек сам выбирает, с чего начать.
+NEXT_TEXT = "С чего начнём?"
+KB_NEXT = {
+    "inline_keyboard": [
+        [
+            {"text": "🍽 Записать еду", "callback_data": "onb:food"},
+            {"text": "💬 Спросить ИИ", "callback_data": "onb:ask"},
+        ]
+    ]
+}
+# Про «Сохранить» говорим обязательно (#436): без нажатия запись пропадает.
+FOOD_TEXT = (
+    "Сфоткай, что ешь сейчас, или напиши, что было в последний раз. "
+    "Например: «омлет из двух яиц, тост с маслом, кофе с молоком».\n\n"
+    "В ответ придёт карточка:\n"
+    f"{SAMPLE_CARD}\n\n"
+    "Проверь её и нажми «✅ Сохранить», иначе запись пропадёт."
+)
+ASK_TEXT = "Выбери вопрос или напиши свой. А еду можно прислать в любой момент."
+
+QUESTION_BY_GOAL = {
+    "Похудеть": "Почему вес иногда стоит на месте?",
+    "Удержать форму": "Как не набрать лишнего?",
+    "Набрать мышцы": "Сколько раз в неделю тренироваться?",
+}
+
+
+def starter_questions(data: dict) -> list[str]:
+    """Три готовых вопроса ИИ: про белок, про анализы по возрасту и один под цель."""
+    age = data.get("age")
+    return [
+        "Сколько мне нужно белка?",
+        f"Какие анализы сдать в {age}?" if age else "Какие анализы сдать в первую очередь?",
+        QUESTION_BY_GOAL.get(data.get("goal"), "Что важнее: сон, еда или спорт?"),
+    ]
+
+
+def _kb_questions(questions: list[str]) -> dict:
+    return {"inline_keyboard": [[{"text": q, "callback_data": f"onb:q{i}"}] for i, q in enumerate(questions)]}
+
 
 async def _ask(chat_id: int, step: str) -> None:
     await send_message(chat_id, QUESTIONS[step], reply_markup=QUESTION_KEYBOARDS.get(step))
@@ -293,31 +333,59 @@ async def process_onboarding_message(payload: dict) -> None:
         db.close()
 
 
-async def handle_button(user_id: int, chat_id: int, action: str) -> None:
-    """Кнопки «Начать», «Показать пример», «Продолжить», «Не напоминать»."""
-    event = {
-        "start": "questions_started",
-        "example": "example_shown",
-        "resume": "onboarding_resumed",
-        "stop": "nudge_declined",
-    }[action]
+BUTTON_EVENTS = {
+    "start": "questions_started",
+    "example": "example_shown",
+    "resume": "onboarding_resumed",
+    "stop": "nudge_declined",
+    # после анкеты
+    "food": "next_food_chosen",
+    "ask": "next_ask_chosen",
+    "q0": "next_question_chosen",
+    "q1": "next_question_chosen",
+    "q2": "next_question_chosen",
+}
+AFTER_QUIZ = {"food", "ask", "q0", "q1", "q2"}
+
+
+async def handle_button(user_id: int, chat_id: int, action: str) -> Optional[str]:
+    """Кнопки вокруг анкеты. Возвращает вопрос для ИИ, если человек выбрал готовый."""
     db = SessionLocal()
     try:
         user = db.query(User).filter_by(telegram_id=user_id).first()
         if not user:
             await send_message(chat_id, "Напиши /start, и начнём.")
-            return
-        if action != "stop" and user.onboarding_step == "done":
+            return None
+        done = user.onboarding_step == "done"
+        if done and action not in AFTER_QUIZ | {"stop"}:
             db.rollback()
             await send_message(chat_id, "Анкета уже заполнена. Пришли фото еды или задай вопрос.")
-            return
-        data = user.onboarding_data or {}
-        log_event(db, user_id=user_id, event=event, track=data.get("track"), source=data.get("source") or None)
+            return None
+        if not done and action in AFTER_QUIZ:
+            # Старые кнопки, а анкета начата заново: возвращаем к текущему вопросу.
+            await _run_step(user, "", chat_id, db, prompt_only=True)
+            return None
+        data = dict(user.onboarding_data or {})
+        questions = starter_questions(data)
+        question = questions[int(action[1])] if action in ("q0", "q1", "q2") else None
+        log_event(
+            db,
+            user_id=user_id,
+            event=BUTTON_EVENTS[action],
+            track=data.get("track"),
+            source=data.get("source") or None,
+            meta={"question": action} if question else None,
+        )
         db.commit()
         if action == "example":
             await send_message(chat_id, EXAMPLE_TEXT, reply_markup=KB_START)
-        elif action != "stop":
+        elif action == "food":
+            await send_message(chat_id, FOOD_TEXT)
+        elif action == "ask":
+            await send_message(chat_id, ASK_TEXT, reply_markup=_kb_questions(questions))
+        elif action in ("start", "resume"):
             await _run_step(user, "", chat_id, db, prompt_only=True)
+        return question
     finally:
         db.close()
 
@@ -670,11 +738,11 @@ async def _run_step(user: User, text: str, chat_id: int, db, prompt_only: bool =
 
 
 async def _finish_onboarding(user, db, chat_id: int) -> None:
-    """Финал онбординга: токены, step=done, first_food_pending и ОДНО сообщение —
-    норма калорий + просьба прислать еду.
+    """Финал онбординга: токены, step=done, first_food_pending, норма калорий
+    и выбор: записать еду или спросить ИИ.
 
     Анализы, болезни и лекарства спрашиваем позже, после первой сохранённой еды
-    (handlers.first_food). Про кнопку «Сохранить» говорим здесь обязательно (#436).
+    (handlers.first_food).
     """
     data = dict(user.onboarding_data or {})
     if not user.health_token:
@@ -686,16 +754,10 @@ async def _finish_onboarding(user, db, chat_id: int) -> None:
     user.onboarding_data = data
     db.commit()
     norm = _norm_line(_compute_goal(data, user), data.get("goal_pct", 0))
-    await send_message(
-        chat_id,
-        f"{norm}\n\n"
-        "Теперь сфоткай, что ешь сейчас, или напиши, что было в последний раз. "
-        "Например: «омлет из двух яиц, тост с маслом, кофе с молоком».\n\n"
-        "В ответ придёт карточка:\n"
-        f"{SAMPLE_CARD}\n\n"
-        "Проверь её и нажми «✅ Сохранить», иначе запись пропадёт.",
-        reply_markup={"remove_keyboard": True},
-    )
+    db.rollback()  # чтение профиля открыло транзакцию, а дальше сеть
+    # Два сообщения: убрать нижние кнопки и показать новые одним Telegram не даёт.
+    await send_message(chat_id, norm, reply_markup={"remove_keyboard": True})
+    await send_message(chat_id, NEXT_TEXT, reply_markup=KB_NEXT)
 
 
 # ─── Helpers ──────────────────────────────────────────────────────────────
