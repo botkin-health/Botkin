@@ -164,3 +164,50 @@ def test_explicit_evening_time_with_segodnya_stays_today():
 def test_explicit_evening_time_in_daytime_stays_today():
     tz = _tz_with_local_hour(14)  # днём «в 18:00» — сегодняшний вечер (или план)
     assert extract_date_from_text("в 18:00 ужин", user_tz=tz) == (None, "в 18:00 ужин")
+
+
+# ── «1/2 банана» — порция, «1/2 обед» — дата ─────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "1/2 банана",
+        "1/2 авокадо и яйцо",
+        "3/4 пачки творога",
+        "1/3 пиццы 150 г",
+        "1/2 обеда",
+        "2/3 стакана кефира",
+    ],
+)
+def test_fraction_before_food_is_not_a_date(text):
+    assert extract_date_from_text(text) == (None, text)
+
+
+def test_fraction_survives_relative_date():
+    assert extract_date_from_text("вчера 1/2 банана") == (_ago(1), "1/2 банана")
+
+
+@pytest.mark.parametrize(
+    "text, day_month, clean",
+    [
+        ("12/11 обед", "11-12", "обед"),
+        ("1/2 обед", "02-01", "обед"),
+        ("1/2 Обед: суп", "02-01", "Обед: суп"),
+        ("1/2: суп", "02-01", "суп"),
+        ("1/2", "02-01", ""),
+        ("1/2 съел суп", "02-01", "съел суп"),
+        ("1/2 на завтрак каша", "02-01", "на завтрак каша"),
+        ("1/2 утром каша", "02-01", "утром каша"),
+        ("1/2 давление 120/80", "02-01", "давление 120/80"),
+        ("1/2 120/80", "02-01", "120/80"),
+        ("01/02 суп", "02-01", "суп"),
+        ("01.02 суп", "02-01", "суп"),
+        ("1.2 суп", "02-01", "суп"),
+        ("5/6 суп", "06-05", "суп"),
+    ],
+)
+def test_slash_date_stays_a_date(text, day_month, clean):
+    date_str, clean_text = extract_date_from_text(text)
+    assert date_str is not None and date_str[5:] == day_month
+    assert clean_text == clean

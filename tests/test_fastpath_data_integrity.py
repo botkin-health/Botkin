@@ -202,3 +202,67 @@ def test_year_is_resolved_across_new_year(monkeypatch, now, text, expected):
     monkeypatch.setattr(text_module, "datetime", FrozenDatetime)
     date_str, _ = text_module.extract_date_from_text(text, user_tz=ZoneInfo("Europe/Moscow"))
     assert date_str == expected
+
+
+# ── Дата замера АД: в диалоге с агентом и вне его одинаково ──────────────────
+
+DIALOG = "core.agent_chat.dialog_active"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("in_dialog", [False, True])
+async def test_bp_yesterday_same_in_and_out_of_dialog(in_dialog):
+    uid = 100207
+    save_bp = MagicMock(return_value=True)
+    await _run_text(uid, "вчера в 08:00 150/95", None, **{SAVE_BP: save_bp, DIALOG: MagicMock(return_value=in_dialog)})
+    assert save_bp.call_args.kwargs["measured_at"].strftime("%Y-%m-%d %H:%M") == f"{_yesterday(uid)} 08:00"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("in_dialog", [False, True])
+@pytest.mark.parametrize("prefix", ["12.11", "12/11"])
+async def test_bp_numeric_date_same_in_and_out_of_dialog(in_dialog, prefix):
+    """Дата не должна читаться ни как время 12:11, ни как давление 12/11."""
+    save_bp = MagicMock(return_value=True)
+    await _run_text(100208, f"{prefix} 150/95", None, **{SAVE_BP: save_bp, DIALOG: MagicMock(return_value=in_dialog)})
+    kw = save_bp.call_args.kwargs
+    assert (kw["systolic"], kw["diastolic"]) == (150, 95)
+    assert kw["measured_at"].strftime("%m-%d") == "11-12"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("in_dialog", [False, True])
+async def test_bp_via_router_keeps_date_in_dialog(in_dialog):
+    """Regex АД не сработал («150 на 95») → роутер; дата из текста та же."""
+    uid = 100209
+    save_bp = MagicMock(return_value=True)
+    router = {"type": "bp", "data": {"systolic": 150, "diastolic": 95, "pulse": None}}
+    await _run_text(
+        uid,
+        "запиши вчера давление 150 на 95",
+        router,
+        **{SAVE_BP: save_bp, DIALOG: MagicMock(return_value=in_dialog)},
+    )
+    assert save_bp.call_args.kwargs["measured_at"].strftime("%Y-%m-%d") == _yesterday(uid)
+
+
+@pytest.mark.asyncio
+async def test_fraction_portion_reaches_food_parser():
+    from handlers.text import handle_text_message
+    from services.state import state_manager
+
+    uid = 100210
+    state_manager.clear_state(str(uid))
+    item = {"name": "Банан", "weight": 60, "calories": 53, "protein": 1, "fats": 0, "carbs": 13}
+    analyze = MagicMock(return_value={"type": "food", "data": {"dish_name": "Банан", "items": [item]}})
+    msg = _msg(uid, "1/2 банана")
+    msg.answer.return_value.message_id = 1
+    with (
+        patch(LLM_ANALYZE, analyze),
+        patch(DIALOG, return_value=False),
+        patch("logging.FileHandler", return_value=logging.NullHandler()),
+    ):
+        await handle_text_message(msg, uid, MagicMock())
+    assert analyze.call_args.kwargs["text"] == "1/2 банана"
+    assert "date" not in state_manager.get_state(str(uid)).data
+    state_manager.clear_state(str(uid))
