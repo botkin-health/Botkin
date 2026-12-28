@@ -399,7 +399,11 @@ async def process_photos_list(
         ):
             from core.food.nutrition import process_llm_food_data
 
-            meal_items, meal_totals = process_llm_food_data(router_result, caption or "")
+            # Долю съеденного здесь не применяем, а несём дальше в menu_data: её один
+            # раз применит handle_description. Иначе «съел половину» делило дважды.
+            _food = router_result["data"]
+            whole_dish = {**router_result, "data": {**_food, "eaten_fraction": None}}
+            meal_items, meal_totals = process_llm_food_data(whole_dish, caption or "")
             if meal_items and (meal_totals.get("calories") or 0) > 0:
                 menu_data = {
                     "dish_name": dish_name or (meal_items[0].get("product") if meal_items else "Блюдо"),
@@ -408,6 +412,7 @@ async def process_photos_list(
                     "fats": meal_totals.get("fats", 0),
                     "carbs": meal_totals.get("carbs", 0),
                     "weight": dish_weight_from_components(meal_items, "weight_g") or menu_data.get("weight"),
+                    "eaten_fraction": _food.get("eaten_fraction"),
                 }
                 logger.info(
                     f"Пересчитаны КБЖУ (LLM вернул 0): {menu_data.get('dish_name')}, {menu_data.get('calories')} ккал"
@@ -1391,7 +1396,7 @@ async def handle_description(
 
     # --- LLM Router Logic ---
     from core.llm.router import analyze_message
-    from core.food.nutrition import process_llm_food_data
+    from core.food.nutrition import process_llm_food_data, router_eaten_fraction
 
     # ИСПРАВЛЕНИЕ: Если menu_data уже распознаны (parse_menu_photo или LLM извлек КБЖУ),
     # используем их напрямую. Учитываем и 0 ккал (напитки типа Cola Zero).
@@ -1748,9 +1753,14 @@ async def handle_description(
     # применяем к уже посчитанным items/totals этой карточки.
     from core.food.modifiers import apply_modifiers, describe_applied, parse_modifiers
 
+    # Долю («съел половину») модель могла вернуть сама — тогда process_llm_food_data
+    # её уже применил, второй раз по подписи не делим (800 → 400, а не 200).
     applied_note = None
     mods = parse_modifiers(full_description)
-    if mods.is_modifier:
+    router_fraction = router_eaten_fraction(llm_data)
+    if mods.fraction is not None and router_fraction is not None:
+        applied_note = f"× {router_fraction:g}"
+    elif mods.is_modifier:
         mod_res = apply_modifiers(meal_items, meal_totals, mods)
         if mod_res.removed or mod_res.fraction is not None or mod_res.items != meal_items:
             meal_items, meal_totals = mod_res.items, mod_res.totals
