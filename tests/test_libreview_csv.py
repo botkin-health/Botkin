@@ -9,7 +9,7 @@ scripts/import/ — не пакет (import зарезервирован), гр�
 
 import importlib.util
 import sys
-from datetime import timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -134,7 +134,7 @@ def test_russian_localized_headers():
 
 def test_russian_mgdl_unit():
     content = (
-        "Имя пациента,Ника\n"
+        "Имя пациента,Тест\n"
         "Прибор,Серийный номер,Метка времени устройства,Тип записи,"
         "Глюкоза за прошлый период мг/дл,Глюкоза при сканировании мг/дл\n"
         "FreeStyle Libre 3,A1,15-06-2026 08:00,0,90,\n"
@@ -146,7 +146,7 @@ def test_russian_mgdl_unit():
 
 def test_semicolon_delimiter_and_comma_decimal():
     content = (
-        "Имя пациента;Ника\n"
+        "Имя пациента;Тест\n"
         "Device;Serial Number;Device Timestamp;Record Type;Historic Glucose mmol/L;Scan Glucose mmol/L\n"
         "FreeStyle Libre 3;A1;15-06-2026 08:00;0;5,4;\n"
     )
@@ -157,7 +157,7 @@ def test_semicolon_delimiter_and_comma_decimal():
 def test_russian_retrospective_historic_header():
     """Реальный RU-экспорт Abbott: historic = «Ретроспективные данные по глюкозе ммоль/л».
 
-    Регрессия (живой файл Андрея): матч только «за прошлый период» НЕ ловил «ретроспективные»
+    Регрессия (живой файл): матч только «за прошлый период» НЕ ловил «ретроспективные»
     → все historic-замеры (Record Type 0) отбрасывались, оставались одни сканы (~11% точек).
     """
     content = (
@@ -174,3 +174,43 @@ def test_russian_retrospective_historic_header():
     assert meta["glucose_points"] == 3  # 2 historic + 1 scan, НЕ 1
     assert meta["skipped_non_glucose"] == 1  # только заметка
     assert [r["value"] for r in rows] == [5.1, 5.2, 4.7]
+
+
+# ── Точки из будущего ────────────────────────────────────────────────────────
+
+NOW = datetime(2026, 6, 20, 12, 0, tzinfo=timezone.utc)
+
+
+def test_future_points_dropped():
+    content = _csv(
+        rows=[
+            "FreeStyle Libre 3,A1,20-06-2026 15:05,0,5.4,,",  # 12:05 UTC — в пределах допуска
+            "FreeStyle Libre 3,A1,20-06-2026 15:20,0,5.6,,",  # 12:20 UTC — будущее
+            "FreeStyle Libre 3,A1,25-06-2026 08:00,0,6.1,,",
+        ]
+    )
+    rows, meta = parse_libreview_csv(content, MSK, now=NOW)
+    assert [r["value"] for r in rows] == [5.4]
+    assert meta["skipped_future"] == 2
+
+
+def test_ambiguous_us_dates_not_read_as_future():
+    """«03-08-2026» в июне: день-первым это 3 августа, значит файл американский — 8 марта."""
+    content = _csv(
+        rows=[
+            "FreeStyle Libre 3,A1,03-08-2026 08:00,0,5.4,,",
+            "FreeStyle Libre 3,A1,03-09-2026 08:00,0,5.6,,",
+        ]
+    )
+    rows, meta = parse_libreview_csv(content, MSK, now=NOW)
+    assert meta["day_first"] is False and meta["skipped_future"] == 0
+    assert [(r["ts"].month, r["ts"].day) for r in rows] == [(3, 8), (3, 9)]
+
+
+def test_ambiguous_dates_with_fast_clock_stay_day_first():
+    """Часы сенсора спешат на полчаса — это не повод менять день и месяц местами."""
+    now = datetime(2026, 12, 5, 9, 0, tzinfo=timezone.utc)
+    content = _csv(rows=["FreeStyle Libre 3,A1,05-12-2026 12:30,0,5.4,,"])
+    rows, meta = parse_libreview_csv(content, MSK, now=now)
+    assert meta["day_first"] is True
+    assert rows == [] and meta["skipped_future"] == 1

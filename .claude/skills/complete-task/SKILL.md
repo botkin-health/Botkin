@@ -11,7 +11,7 @@ description: Доводит готовую ветку Botkin до мержа в 
 - **Проект (доска):** GitHub Project **Botkin #1** (owner `botkin-health`, id `PVT_kwDOEX3Lns4Bam1p`). Status-поле `PVTSSF_lADOEX3Lns4Bam1pzhVdNrw`, опции: **Todo** `f75ad846` · **In Progress** `47fc9ee4` · **In Review** `c02f7d5b` · **Done** `98236657`. ⚠️ **Доска опциональна:** с сентября 2026 задачи туда не заносят; шаги с доской выполнять, только если пользователь попросил.
 - **Базовая ветка:** `dev`. Мерж — **merge-коммит** (`gh pr merge --merge`), как в истории репы.
 - **Worktree:** `.claude/worktrees/<ветка, `/`→`+`>`.
-- **Проверки (gate):** `ruff check .` · `ruff format --check .` · `PYTHONPATH=. pytest tests/ --ignore=tests/integration --ignore=tests/test_nutrition_parsing.py`.
+- **Проверки (gate):** `ruff check .` · `ruff format --check .` · `PYTHONPATH=. pytest tests/`.
 - **Деплой:** прод катится **только через GitHub Actions** (workflow «Deploy prod», `.github/workflows/deploy-prod.yml`). **Этот скилл прод НЕ деплоит — только мерж.**
 - **Язык:** русский.
 
@@ -57,7 +57,7 @@ EOF
 ### 7. Тесты: план → апрув → реализация → покрытие
 - Показать **план тестов**, ждать апрува. Мало, но на важное.
 - Реализация; добить unit-покрытие (`pytest --cov`, если стоит pytest-cov).
-- **E2E — только паттерн репы:** `tests/integration/` (НЕ generic-генератор). Учесть: `test_rls_isolation.py` требует SSH-туннель к проду; `onboarding_wizard` флакает.
+- **E2E — только паттерн репы:** `tests/e2e/` и `tests/integration/` (НЕ generic-генератор), запуск `make test-db`, правила — `docs/testing.md`.
 - Финальный план тестов — комментарием в issue.
 
 ### 8. Финальный прогон

@@ -20,7 +20,6 @@ Botkin — мультиюзерная система трекинга здоро
 Ключевые точки входа:
 - **[docs/ROADMAP.md](docs/ROADMAP.md)** — NOW / NEXT / LATER / VISION / DONE
 - **[docs/architecture/decisions/](docs/architecture/decisions/)** — ADR (отвергнутые подходы и почему)
-- **[docs/projects/](docs/projects/)** — активные / завершённые / отвергнутые проекты с метками статуса
 - **[docs/operations/personal-data.md](docs/operations/personal-data.md)** — куда класть личные данные
 
 ---
@@ -81,10 +80,11 @@ Telegram ID и личные данные пользователей — в `~/.c
 ### Тесты
 
 ```bash
-# Запуск всех unit-тестов (integration и live LLM исключены по умолчанию)
-PYTHONPATH=. pytest tests/ -v \
-  --ignore=tests/integration \
-  --ignore=tests/test_nutrition_parsing.py
+# Обычный набор (integration, e2e и live LLM исключены в pyproject.toml)
+PYTHONPATH=. pytest tests/ -v
+
+# integration + e2e на временном Postgres (нужен Docker); уровни и правила — docs/testing.md
+make test-db
 
 # Запуск одного файла
 PYTHONPATH=. pytest tests/test_nutrition_logic.py -v
@@ -154,7 +154,7 @@ ssh root@116.203.213.137 "docker restart healthvault_bot"
 ssh root@116.203.213.137 "docker exec healthvault_postgres psql -U healthvault -d healthvault"
 
 # Диагностика общего состояния
-./scripts/util/diagnose_server.sh
+./scripts/util/diagnose_server.sh 116.203.213.137
 ```
 
 ### Синк данных здоровья
@@ -197,7 +197,7 @@ API-ключи — `.env` / `.env.production`; OAuth-токены — `data/cach
 
 - **Язык**: всегда общаться с пользователем на русском
 - **AI_CHANGELOG**: после каждой задачи обновлять `docs/ai_context/AI_CHANGELOG.md`
-- **Research-grounded решения — фиксировать durable**: если нетривиальное решение опирается на внешний ресёрч / опыт сообщества / реверс-инжиниринг (особенно интеграции с неофициальными API), оформить **ADR** в `docs/architecture/decisions/` (+ строка в индексе README) и, если есть повторяющиеся грабли — раздел **«Known issues / troubleshooting»** в соответствующем research-доке `docs/researches/`, **со ссылками на источники**. Цель: сторонний разработчик понимает *что делали, почему и на чём основано* без археологии по issue. Issue/PR/коммиты — не замена durable-докам. Пример: [ADR-0005](docs/architecture/decisions/0005-cgm-librelinkup-integration.md) (CGM/LibreLinkUp).
+- **Research-grounded решения — фиксировать durable**: если нетривиальное решение опирается на внешний ресёрч / опыт сообщества / реверс-инжиниринг (особенно интеграции с неофициальными API), оформить **ADR** в `docs/architecture/decisions/` (+ строка в индексе README) и, если есть повторяющиеся грабли — раздел **«Known issues / troubleshooting»** в соответствующем research-доке `docs/research/`, **со ссылками на источники**. Цель: сторонний разработчик понимает *что делали, почему и на чём основано* без археологии по issue. Issue/PR/коммиты — не замена durable-докам. Пример: [ADR-0005](docs/architecture/decisions/0005-cgm-librelinkup-integration.md) (CGM/LibreLinkUp).
 - **Notion-хронолог не ведём** (с 01.11.2026): разработчик один, страницу никто не читает, а каждая запись стоила 50–110 тыс. символов ответа. История изменений — в PR и в `docs/ai_context/AI_CHANGELOG.md`
 - **Синк перед анализом**: всегда запускать `/sync` перед анализом данных здоровья
 - **knowledge_base.json**: при добавлении новых анализов/УЗИ/МРТ/ЭКГ — обновлять этот файл

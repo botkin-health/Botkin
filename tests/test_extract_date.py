@@ -3,18 +3,21 @@
 Прецедент 30.05.2026: «Обед вчера: …» не распознавал дату → запись на сегодня.
 """
 
-import importlib.util
-import os
 from datetime import datetime, timedelta, timezone
 
+import pytest
+from handlers.text import extract_date_from_text
+from support.clock import freeze
 
 MSK = timezone(timedelta(hours=3))
 
-_path = os.path.join(os.path.dirname(__file__), "..", "telegram-bot", "handlers", "text.py")
-_spec = importlib.util.spec_from_file_location("tg_text_for_test", _path)
-_mod = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(_mod)
-extract_date_from_text = _mod.extract_date_from_text
+
+@pytest.fixture(autouse=True)
+def _fixed_today():
+    """Часы стоят: год у «29 января» зависит от сегодняшнего дня (дата не дальше
+    30 дней вперёд, иначе прошлый год), и с 30 декабря тесты падали бы сами."""
+    with freeze("2026-11-20 12:00"):
+        yield
 
 
 def _ago(days: int) -> str:
@@ -68,8 +71,6 @@ def test_no_date_returns_none():
 # Кейсы перенесены из tests/test_date_extraction.py (файл печатал ✅/❌ без
 # единого assert — физически не мог упасть; удалён при аудите 11.06.2026).
 
-import pytest  # noqa: E402
-
 
 @pytest.mark.parametrize(
     "text, expected_date, expected_clean",
@@ -87,6 +88,24 @@ def test_absolute_dates(text, expected_date, expected_clean):
     date_str, clean = extract_date_from_text(text)
     assert date_str == expected_date
     assert clean == expected_clean
+
+
+@pytest.mark.parametrize(
+    "today, text, expected_date",
+    [
+        ("2027-01-01 00:10", "вчера обед", "2026-12-31"),
+        ("2027-01-01 12:00", "позавчера обед", "2026-12-30"),
+        ("2027-01-01 12:00", "31 декабря ужин", "2026-12-31"),
+        ("2027-01-01 12:00", "31.12 ужин", "2026-12-31"),
+        ("2026-12-29 12:00", "29 января обед", "2026-01-29"),  # 31 день вперёд — это прошлый январь
+        ("2026-12-30 12:00", "29 января обед", "2027-01-29"),  # 30 дней — уже план на будущее
+        ("2027-03-01 12:00", "вчера обед", "2027-02-28"),
+        ("2028-03-01 12:00", "вчера обед", "2028-02-29"),
+    ],
+)
+def test_dates_around_year_and_month_boundary(today, text, expected_date):
+    with freeze(today):
+        assert extract_date_from_text(text)[0] == expected_date
 
 
 def test_english_yesterday():
@@ -164,3 +183,50 @@ def test_explicit_evening_time_with_segodnya_stays_today():
 def test_explicit_evening_time_in_daytime_stays_today():
     tz = _tz_with_local_hour(14)  # днём «в 18:00» — сегодняшний вечер (или план)
     assert extract_date_from_text("в 18:00 ужин", user_tz=tz) == (None, "в 18:00 ужин")
+
+
+# ── «1/2 банана» — порция, «1/2 обед» — дата ─────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "1/2 банана",
+        "1/2 авокадо и яйцо",
+        "3/4 пачки творога",
+        "1/3 пиццы 150 г",
+        "1/2 обеда",
+        "2/3 стакана кефира",
+    ],
+)
+def test_fraction_before_food_is_not_a_date(text):
+    assert extract_date_from_text(text) == (None, text)
+
+
+def test_fraction_survives_relative_date():
+    assert extract_date_from_text("вчера 1/2 банана") == (_ago(1), "1/2 банана")
+
+
+@pytest.mark.parametrize(
+    "text, day_month, clean",
+    [
+        ("12/11 обед", "11-12", "обед"),
+        ("1/2 обед", "02-01", "обед"),
+        ("1/2 Обед: суп", "02-01", "Обед: суп"),
+        ("1/2: суп", "02-01", "суп"),
+        ("1/2", "02-01", ""),
+        ("1/2 съел суп", "02-01", "съел суп"),
+        ("1/2 на завтрак каша", "02-01", "на завтрак каша"),
+        ("1/2 утром каша", "02-01", "утром каша"),
+        ("1/2 давление 120/80", "02-01", "давление 120/80"),
+        ("1/2 120/80", "02-01", "120/80"),
+        ("01/02 суп", "02-01", "суп"),
+        ("01.02 суп", "02-01", "суп"),
+        ("1.2 суп", "02-01", "суп"),
+        ("5/6 суп", "06-05", "суп"),
+    ],
+)
+def test_slash_date_stays_a_date(text, day_month, clean):
+    date_str, clean_text = extract_date_from_text(text)
+    assert date_str is not None and date_str[5:] == day_month
+    assert clean_text == clean

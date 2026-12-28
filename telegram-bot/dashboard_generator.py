@@ -640,8 +640,14 @@ def _build_cgm_block(db: Session, user_id: int) -> dict:
     """
     from sqlalchemy import text as _text
 
+    from core.health.glucose_stats import compute_glucose_stats
+
+    # Верхняя граница времени в каждом запросе — точки из будущего (GLUCOSE_FUTURE_TOLERANCE).
     last_row = db.execute(
-        _text("SELECT value, ts FROM glucose_readings WHERE user_id=:uid ORDER BY ts DESC LIMIT 1"),
+        _text(
+            "SELECT value, ts FROM glucose_readings WHERE user_id=:uid"
+            " AND ts <= NOW() + INTERVAL '10 minutes' ORDER BY ts DESC LIMIT 1"
+        ),
         {"uid": user_id},
     ).fetchone()
 
@@ -656,6 +662,7 @@ def _build_cgm_block(db: Session, user_id: int) -> dict:
             "SELECT date_trunc('hour', ts) AS h,"
             " round(percentile_cont(0.5) WITHIN GROUP (ORDER BY value)::numeric, 1) AS med"
             " FROM glucose_readings WHERE user_id=:uid AND ts >= NOW() - INTERVAL '24 hours'"
+            " AND ts <= NOW() + INTERVAL '10 minutes'"
             " GROUP BY h ORDER BY h"
         ),
         {"uid": user_id},
@@ -668,38 +675,31 @@ def _build_cgm_block(db: Session, user_id: int) -> dict:
         _text(
             "SELECT round(avg(value)::numeric, 1) FROM glucose_readings"
             " WHERE user_id=:uid AND ts >= NOW() - INTERVAL '7 days'"
+            " AND ts <= NOW() + INTERVAL '10 minutes'"
         ),
         {"uid": user_id},
     ).fetchone()
     avg_7d = float(avg_row[0]) if avg_row and avg_row[0] is not None else None
 
-    tir_row = db.execute(
+    # Проценты — общим хелпером (по длительности): сводка, агент и дашборд обязаны
+    # показывать одно число.
+    points = db.execute(
         _text(
-            "SELECT"
-            "  count(*) FILTER (WHERE value BETWEEN 3.9 AND 10.0) AS in_range,"
-            "  count(*) FILTER (WHERE value < 3.9) AS low,"
-            "  count(*) FILTER (WHERE value > 10.0) AS high,"
-            "  count(*) AS total"
-            " FROM glucose_readings"
+            "SELECT ts, value FROM glucose_readings"
             " WHERE user_id=:uid AND ts >= NOW() - INTERVAL '14 days'"
+            " AND ts <= NOW() + INTERVAL '10 minutes'"
         ),
         {"uid": user_id},
-    ).fetchone()
-
-    tir_pct = tir_low_pct = tir_high_pct = None
-    if tir_row and tir_row[3]:
-        total = tir_row[3]
-        tir_pct = round(tir_row[0] / total * 100, 1)
-        tir_low_pct = round(tir_row[1] / total * 100, 1)
-        tir_high_pct = round(tir_row[2] / total * 100, 1)
+    ).fetchall()
+    tir = compute_glucose_stats([float(p[1]) for p in points], [p[0] for p in points])
 
     return {
         "available": True,
         "current": current,
         "current_ts": current_ts,
-        "tir_pct": tir_pct,
-        "tir_low_pct": tir_low_pct,
-        "tir_high_pct": tir_high_pct,
+        "tir_pct": tir.get("tir_pct"),
+        "tir_low_pct": tir.get("below_pct"),
+        "tir_high_pct": tir.get("above_pct"),
         "readings_24h": readings_24h,
         "avg_7d": avg_7d,
     }
@@ -1328,7 +1328,7 @@ def _build_payload(db: Session, user_id: int) -> dict:
                 "status": _attia_status(bv("ApoB"), target_hi=0.9),
                 "date": bd("ApoB"),
                 "note": (
-                    f"{bv('ApoB')} → выше цели. Снижение через диету и при необходимости статины."
+                    f"{bv('ApoB')} → выше цели. Как снижать — обсуди с врачом."
                     if bv("ApoB") and bv("ApoB") > 0.9
                     else None
                 ),
@@ -1759,25 +1759,23 @@ def _build_payload(db: Session, user_id: int) -> dict:
     # 9 biomarkers; direction vs NHANES median for age ~48 male.
     # Каждый маркер хранит value + date — дата нужна для проверки свежести.
 
-    # Проверка артефактов биомаркеров от активных добавок (например,
-    # креатин 5г/день поднимает сывороточный креатинин на ~22% даже при
-    # здоровых почках — без флага это выглядит как «упала функция почек»).
-    # Возвращает {}, если артефактов нет — UI ничего не показывает.
-    _lab_artefacts = check_lab_artefacts_for_user(db, user_id)
+    # Артефакты биомаркеров от добавок: креатин, принятый ДО анализа, мог поднять
+    # креатинин. {} — артефактов нет, UI ничего не показывает.
+    _lab_artefacts = check_lab_artefacts_for_user(db, user_id, {"creatinine": bd("creatinine")})
 
     _alb_gdl = bv("albumin_g_l")
     if _alb_gdl:
         _alb_gdl = round(_alb_gdl / 10, 2)  # g/L → g/dL
     _creat_mgdl = round(bv("creatinine") / 88.4, 3) if bv("creatinine") else None
-    # Скорректированный креатинин — если активен креатин-артефакт, считаем
-    # «истинную» цифру для подсказки рядом с маркером. Формулу PhenoAge при
-    # этом НЕ модифицируем (она остаётся на исходных данных), чтобы изменения
-    # формулы были осознанным шагом, а не скрытой коррекцией.
+    # Пояснение к креатинину; саму цифру и формулу PhenoAge не правим.
     _creat_artefact = _lab_artefacts.get("creatine") if _creat_mgdl else None
-    _creat_corrected_mgdl = None
-    if _creat_artefact and _creat_mgdl:
-        _corr_factor = _creat_artefact["affects"]["creatinine"]["correction_factor"]
-        _creat_corrected_mgdl = round(_creat_mgdl * _corr_factor, 3)
+    _creat_artefact_note = (
+        _creat_artefact["affects"]["creatinine"]["explanation"].format(
+            dose=_creat_artefact.get("dose_repr") or "доза не указана", last_date=_creat_artefact["last_date"]
+        )
+        if _creat_artefact
+        else None
+    )
     _glc_mgdl = round((bv("glucose") or 0) * 18.0182, 1) if bv("glucose") else None
     _crp_ln = round(math.log(bv("hs_CRP")), 3) if (bv("hs_CRP") and bv("hs_CRP") > 0) else None
     _lymph_pct = bv("lymphocytes")
@@ -1833,20 +1831,9 @@ def _build_payload(db: Session, user_id: int) -> dict:
             "direction": _pheno_dir(_creat_mgdl, 1.05),
             "date": _pheno_dates["creatinine"],
             "stale_note": _stale_label(days_ago_from_str(_pheno_dates["creatinine"])),
-            # Артефакт-флаг: True если пользователь регулярно принимает креатин
-            # в последние 14 дней. UI должен отрисовать предупреждение.
+            # Артефакт-флаг: в 14 дней до этого анализа был приём креатина.
             "supplement_artefact": "creatine" if _creat_artefact else None,
-            "supplement_artefact_note": (
-                _creat_artefact["affects"]["creatinine"]["explanation"].format(
-                    dose=(_creat_artefact.get("dose_repr") or "по логу supplements_log")
-                )
-                if _creat_artefact
-                else None
-            ),
-            "corrected_val": _creat_corrected_mgdl,
-            "corrected_note": (
-                f"С поправкой на креатин ≈ {_creat_corrected_mgdl} мг/дл" if _creat_corrected_mgdl else None
-            ),
+            "supplement_artefact_note": _creat_artefact_note,
         },
         {
             "name": "Глюкоза",
@@ -1911,11 +1898,7 @@ def _build_payload(db: Session, user_id: int) -> dict:
 
     # Расчёт биовозраста по формуле Levine 2018 (Aging Cell).
     # Требуются ВСЕ 9 маркеров + возраст. Если хоть один отсутствует — биовозраст None.
-    # Если есть креатин-артефакт — считаем ДВЕ цифры: исходную (как сдано) и
-    # скорректированную (с креатинином × 0.78). Это даёт пользователю
-    # «нижний прогноз» биовозраста, который ожидается после wash-out 14 дней.
     _bio_age = None
-    _bio_age_corrected = None
     _bio_age_note_extra = ""
     # Формула — одна на весь проект: core.health.phenoage (Levine 2018, ALP «+»).
     # bv() отдаёт канонические единицы kb_schema — ровно то, что ждёт функция.
@@ -1924,33 +1907,14 @@ def _build_payload(db: Session, user_id: int) -> dict:
     if _all_markers_present:
         try:
             _bio_age = round(phenoage_from_markers(_age_score, _pheno_inputs), 1)
-            # Скорректированный биовозраст с учётом креатин-артефакта:
-            # тот же расчёт, но с креатинином × correction_factor.
-            if _creat_corrected_mgdl is not None:
-                _corr_inputs = dict(_pheno_inputs, creatinine=_creat_corrected_mgdl * 88.4)
-                _bio_age_corrected = round(phenoage_from_markers(_age_score, _corr_inputs), 1)
         except (ValueError, OverflowError) as e:
             _bio_age_note_extra = f" [расчёт не удался: {e}]"
 
-    # Хвост note про артефакт креатина — добавляется к любой версии _pheno_note
-    # ниже. Если есть скорректированная цифра — показываем оба возраста.
-    _artefact_suffix = ""
-    if _creat_artefact:
-        _last = _creat_artefact.get("last_date") or "—"
-        _dose = _creat_artefact.get("dose_repr") or "по логу"
-        if _bio_age is not None and _bio_age_corrected is not None:
-            _artefact_suffix = (
-                f" 🔶 Креатинин завышен из-за активного приёма креатина "
-                f"({_dose}, последний приём {_last}). "
-                f"С поправкой ×0.78 биовозраст ≈ {_bio_age_corrected} лет "
-                f"(против ~{_bio_age} без поправки). После 14-дневной отмены "
-                f"креатина пересдай — получишь чистую цифру."
-            )
-        else:
-            _artefact_suffix = (
-                f" 🔶 Креатинин завышен из-за приёма креатина ({_dose}). "
-                f"После отмены креатина за 14 дней до сдачи получишь чистую цифру."
-            )
+    # Хвост note про артефакт креатина — добавляется к любой версии _pheno_note ниже
+    # (шаблон режет ноту по « 🔶 »).
+    _artefact_suffix = (
+        f" 🔶 {_creat_artefact_note} Если креатинин завышен, биовозраст тоже." if _creat_artefact_note else ""
+    )
 
     # Сборка ноты с явной информацией о свежести данных
     if _stale_markers:
@@ -1989,101 +1953,33 @@ def _build_payload(db: Session, user_id: int) -> dict:
         "source_url": "https://doi.org/10.18632/aging.101414",
         "chrono_age": _age_score,
         "bio_age_est": _bio_age,
-        "bio_age_est_corrected": _bio_age_corrected,  # с поправкой на креатин-артефакт (None если нет)
         "bio_age_quality": _bio_age_quality,  # "fresh" | "stale" | "no_data"
         "bio_age_range": None,
         "younger_count": _younger_count,
         "markers": _pheno_markers,
         "stale_markers": [m["name"] for m in _stale_markers],
         # Активные биомаркер-артефакты от БАД/еды. Сейчас содержит максимум
-        # один ключ "creatine". UI может вывести предупреждение и предложить
-        # отменить добавку за 14 дней до следующей сдачи.
+        # один ключ "creatine".
         "lab_artefacts": _lab_artefacts,
         "note": _pheno_note,
     }
 
     # --- Panel 5: SCORE2 (ESC 2021) — 10-летний риск ССЗ ---
-    # Мульти-юзерно: пол из user.sex, возраст из user.birth_date, курение из user.smoking_status
-    from core.health.cv_risk import calc_score2, calc_ascvd_lifetime
+    # --- и Panel 6: ASCVD lifetime. Мульти-юзерно: пол из user.sex, возраст из
+    # user.birth_date, курение из user.smoking_status (не указано — риск не считаем).
+    from core.health.cv_risk import build_cv_risk_panels
 
-    panels_score2: dict | None = None
-    panels_ascvd: dict | None = None
-    if _age_score and user.sex and bv("cholesterol_total") and bv("HDL") and _bp_avg_sys is not None:
-        _is_smoker = user.smoking_status == "current"
-        _score2 = calc_score2(
-            age=_age_score,
-            sex=user.sex,
-            smoking=_is_smoker,
-            sbp_mmhg=_bp_avg_sys,
-            tchol_mmolL=bv("cholesterol_total"),
-            hdl_mmolL=bv("HDL"),
-            region="high",  # Россия = high-risk регион ESC. TODO: настраивать по user.country
-        )
-        if _score2:
-            panels_score2 = {
-                "available": True,
-                **_score2,
-                "no_data_reason": None,
-            }
-        # ASCVD Lifetime — также мульти-юзерно
-        # Diabetes: HbA1c >=6.5 ИЛИ глюкоза >=7.0 как proxy
-        _diabetes = bool((bv("HbA1c") and bv("HbA1c") >= 6.5) or (bv("glucose") and bv("glucose") >= 7.0))
-        _ascvd = calc_ascvd_lifetime(
-            age=_age_score,
-            sex=user.sex,
-            smoking=_is_smoker,
-            sbp_mmhg=_bp_avg_sys,
-            tchol_mmolL=bv("cholesterol_total"),
-            hdl_mmolL=bv("HDL"),
-            diabetes=_diabetes,
-            on_bp_meds=False,  # TODO: брать из user.medications когда поле появится
-        )
-        if _ascvd:
-            panels_ascvd = {
-                "available": True,
-                **_ascvd,
-                "no_data_reason": None,
-            }
-
-    # Точная подсказка «чего не хватает» вместо общего списка всех параметров.
-    # Раньше при отсутствии ОДНОГО параметра (напр. АД) показывался весь
-    # список — выглядело будто нет ничего, хотя 4 из 5 уже есть.
-    def _cv_missing() -> list[str]:
-        m: list[str] = []
-        if not _age_score:
-            m.append("возраст")
-        if not user.sex:
-            m.append("пол")
-        if _bp_avg_sys is None:
-            m.append("систолическое АД (внести замер или вести дневник давления)")
-        if not bv("cholesterol_total"):
-            m.append("общий холестерин")
-        if not bv("HDL"):
-            m.append("ЛПВП")
-        return m
-
-    _cv_miss = _cv_missing()
-    if panels_score2 is None:
-        if not _cv_miss and _age_score and not (40 <= _age_score <= 69):
-            # Все данные есть, но возраст вне валидного диапазона калькулятора
-            _reason_s2 = f"Возраст {_age_score} вне диапазона SCORE2 (40–69 лет)."
-        elif _cv_miss:
-            _reason_s2 = "Не хватает только: " + ", ".join(_cv_miss) + "."
-        else:
-            _reason_s2 = "Нужны: возраст, пол, давление, общий холестерин, ЛПВП. Возрастной диапазон SCORE2: 40–69 лет."
-        panels_score2 = {
-            "available": False,
-            "no_data_reason": _reason_s2,
-        }
-    if panels_ascvd is None:
-        if _cv_miss:
-            _reason_av = "Не хватает только: " + ", ".join(_cv_miss) + "."
-        else:
-            _reason_av = "Нужны: возраст, пол, давление, общий холестерин, ЛПВП."
-        panels_ascvd = {
-            "available": False,
-            "no_data_reason": _reason_av,
-        }
+    # Diabetes: HbA1c >=6.5 ИЛИ глюкоза >=7.0 как proxy
+    _diabetes = bool((bv("HbA1c") and bv("HbA1c") >= 6.5) or (bv("glucose") and bv("glucose") >= 7.0))
+    panels_score2, panels_ascvd = build_cv_risk_panels(
+        age=_age_score,
+        sex=user.sex,
+        smoking_status=user.smoking_status,
+        sbp_mmhg=_bp_avg_sys,
+        tchol_mmolL=bv("cholesterol_total"),
+        hdl_mmolL=bv("HDL"),
+        diabetes=_diabetes,
+    )
 
     # Свежая мышечная масса для шапки дашборда (не дублирует панели —
     # просто дополняет плашку «% Жира» в hero-grid). Берём последний замер

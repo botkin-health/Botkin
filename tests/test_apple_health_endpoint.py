@@ -181,16 +181,16 @@ def test_v1_lean_body_mass_goes_to_lean_mass_not_muscle(client, api_db):
 def test_v1_upsert_keeps_existing_muscle_mass(client, api_db):
     from datetime import datetime
 
-    from sqlalchemy import text
+    from database.models import Weight
 
-    # Сырым SQL, как пишет эндпоинт: в SQLite ORM и raw-биндинг сериализуют
-    # datetime по-разному, и ON CONFLICT не увидел бы дубль.
-    api_db.execute(
-        text(
-            "INSERT INTO weights (user_id, measured_at, weight, muscle_mass, source) "
-            "VALUES (:uid, :ts, 76.0, 52.94, 'zepp_life')"
-        ),
-        {"uid": TEST_UID, "ts": datetime(2026, 7, 19, 8, 0)},
+    api_db.add(
+        Weight(
+            user_id=TEST_UID,
+            measured_at=datetime(2026, 7, 19, 8, 0),
+            weight=76.0,
+            muscle_mass=52.94,
+            source="zepp_life",
+        )
     )
     api_db.commit()
 

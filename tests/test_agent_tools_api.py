@@ -4,6 +4,7 @@ All tests use TestClient with mocked auth + in-memory SQLite DB.
 No real DB connections or JWT secrets required.
 """
 
+import os
 import sys
 from pathlib import Path
 
@@ -252,6 +253,13 @@ def test_log_bp_returns_200(client, db_session, monkeypatch):
     assert len(execute_calls) == 1
 
 
+def test_log_bp_implausible_returns_readable_422(client):
+    """Агент видит тело 422 и пересказывает его человеку — текст должен дойти целиком."""
+    r = client.post("/api/agent/log_bp", json={"systolic": 80, "diastolic": 120})
+    assert r.status_code == 422
+    assert "Перепроверь" in r.text
+
+
 def test_log_bp_defaults_to_now(client, db_session, monkeypatch):
     """POST /log_bp without measured_at uses current time — no 422 validation error."""
     execute_calls = []
@@ -433,6 +441,10 @@ def test_log_workout_different_start_time_creates_second_row(client, db_session)
 # ── #539: уточнение без start_time не должно дублировать запись ─────────────
 
 
+@pytest.mark.skipif(
+    bool(os.environ.get("BOTKIN_TEST_NOW")),
+    reason="created_at ставит сама база, а её часы BOTKIN_TEST_NOW не сдвигает",
+)
 def test_log_workout_refine_without_start_time_updates_not_duplicates(client, db_session):
     """Баг #539: «Сегодня бегал 30 минут» → запись; через минуту «уточни: это
     было 5 км», БЕЗ start_time, — раньше создавало вторую запись, потому что

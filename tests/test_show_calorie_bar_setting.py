@@ -1,8 +1,8 @@
 """
-РЕГРЕССИОННЫЙ ТЕСТ: show_calorie_budget_bar — скрытие баров для Ники.
+РЕГРЕССИОННЫЙ ТЕСТ: show_calorie_budget_bar — скрытие баров калорий.
 
 История бага:
-- Ника просила скрыть шкалу калорий (напоминает о диетах)
+- Пользователь просит скрыть шкалу калорий (напоминает о диетах)
 - Изначально скрывался только калорийный bar, но макро-бары Б/Ж/У оставались
 - Фикс (апрель 2026): при show_bar=False убираются ВСЕ progress bars
 - Без этого теста возможен откат при рефакторинге commands.py
@@ -188,7 +188,7 @@ class TestUserSettingsShowBar:
         upsert_user_settings(db, user_id=REDACTED_ID, show_calorie_budget_bar=False)
 
         assert existing.show_calorie_budget_bar is False, (
-            "После upsert(False) show_calorie_budget_bar должен быть False — Ника не видит бар"
+            "После upsert(False) show_calorie_budget_bar должен быть False — бар скрыт"
         )
         db.commit.assert_called_once()
 

@@ -4,18 +4,16 @@
 на in-memory SQLite нет. Логика «последняя строка диалога = реплика юзера или
 сбой» и есть предмет проверки, подделывать её смысла нет.
 
-Запуск: DATABASE_URL=... pytest tests/integration/test_stalled_turns_sql.py -m integration
+Запуск: см. docs/testing.md (нужен TEST_POSTGRES_URL).
 """
 
 import importlib.util
 import json
-import os
 import sys
 from pathlib import Path
 
 import pytest
-from sqlalchemy import create_engine, text
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy import text
 
 pytestmark = pytest.mark.integration
 
@@ -32,9 +30,8 @@ _UID = -999002  # не пересекается с реальными telegram_i
 
 
 @pytest.fixture
-def session():
-    engine = create_engine(os.environ["DATABASE_URL"])
-    s = sessionmaker(bind=engine)()
+def session(owner_session):
+    s = owner_session
     s.execute(
         text(
             "INSERT INTO users (telegram_id, first_name, cohort, is_active) "
@@ -48,7 +45,6 @@ def session():
     s.execute(text("DELETE FROM agent_conversations WHERE user_id = :uid"), {"uid": _UID})
     s.execute(text("DELETE FROM users WHERE telegram_id = :uid"), {"uid": _UID})
     s.commit()
-    s.close()
 
 
 def _add(session, role, minutes_ago, source="botkinclaw", body="текст"):

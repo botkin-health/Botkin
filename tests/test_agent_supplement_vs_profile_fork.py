@@ -36,13 +36,23 @@ def test_save_health_profile_description_no_longer_lists_bare_medication_trigger
     assert "постоянное состояние" in desc or "ПОСТОЯННОЕ" in desc
 
 
-# ── log_supplement явно про событие, включая пропуски доз в прошлом ─────────
+# ── log_supplement — только приём; пропуск дозы приёмом не записываем ────────
 
 
-def test_log_supplement_description_covers_missed_dose_in_past():
+def test_log_supplement_description_forbids_missed_dose():
+    """Статуса «пропущено» в supplements_log нет: любая запись = принятая доза."""
     desc = _tool("log_supplement")["description"]
-    assert "пропуск" in desc.lower()
+    assert "Приём или пропуск" not in desc
+    assert "НЕ вызывай на пропуск дозы" in desc
     assert "save_health_profile" in desc
+
+
+def test_no_instruction_sends_missed_dose_to_log_supplement():
+    src = agent_chat.UNIVERSAL_META_PROMPT
+    assert "Приём или пропуск дозы" not in src
+    missed = next(line for line in src.splitlines() if "ПРОПУСК дозы" in line)
+    assert "`log_supplement` не вызывай" in missed
+    assert "приём или пропуск дозы" not in _tool("save_health_profile")["description"].lower()
 
 
 def test_log_supplement_description_still_has_date_time_guidance():

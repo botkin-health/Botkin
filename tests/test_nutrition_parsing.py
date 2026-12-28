@@ -1,7 +1,8 @@
-#!/usr/bin/env python3
-"""
-Snapshot тесты для парсинга питания.
-Покрывают различные сценарии: текст, фото еды, этикетки, весы.
+"""Разбор текста о еде и расчёт КБЖУ по справочнику — без ИИ и без сети.
+
+Справочник — tests/fixtures/products_min.json: рабочий data/products.json в
+репозиторий не входит, а без него код шёл за КБЖУ в OpenAI, и файл был исключён
+из CI целиком. Поиск в интернете здесь запрещён: обращение к нему роняет тест.
 """
 
 import pytest
@@ -13,6 +14,18 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "telegram-bot"))
 
 from core.food.nutrition import calculate_nutrition
 from core.food.description_parser import extract_products_from_description
+
+FIXTURE_DB = Path(__file__).parent / "fixtures" / "products_min.json"
+
+
+@pytest.fixture(autouse=True)
+def online_lookups(monkeypatch):
+    """Тестовый справочник вместо рабочего; поход за КБЖУ к ИИ — провал теста."""
+    asked = []
+    monkeypatch.setattr("core.food.product_search.PRODUCTS_DB_PATH", FIXTURE_DB)
+    monkeypatch.setattr("core.food.nutrition.search_product_online", lambda name, *a, **k: asked.append(name))
+    yield asked
+    assert not asked, f"Продуктов нет в тестовом справочнике, код пошёл к ИИ: {asked}"
 
 
 class TestTextParsing:
@@ -32,29 +45,27 @@ class TestTextParsing:
         desc = "Перекус EXPONENTA HIGH-PRO вишня 160г"
         products = extract_products_from_description(desc)
 
-        assert len(products) >= 1
-        # Проверяем что вес извлечен
-        weights = [p.get("weight", 0) for p in products]
-        assert any(w > 0 for w in weights)
+        assert [p["weight"] for p in products] == [160.0]
 
     def test_multiple_items(self):
         """Несколько продуктов: салат с тунцом"""
         desc = "Ужин: салат 100г, тунец 85г, огурец 150г"
         products = extract_products_from_description(desc)
 
-        assert len(products) >= 2
-        # Должны быть хотя бы салат и тунец
-        product_names = " ".join([p["name"].lower() for p in products])
-        assert "салат" in product_names or "тунец" in product_names
+        assert {p["name"]: p["weight"] for p in products} == {"салат": 100.0, "тунец": 85.0, "огурец": 150.0}
 
-    def test_piece_units(self):
-        """Продукты в штуках: яблоко, банан"""
-        desc = "Яблоко зеленое 1 шт, банан 1 шт"
-        products = extract_products_from_description(desc)
-
-        # Парсер может не понять "шт" - допустим
-        # Проверяем что хотя бы что-то извлеклось или пустой результат
-        assert isinstance(products, list)
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "Яблоко зеленое 1 шт, банан 1 шт",
+            "Латте на кокосовом, средний",
+            "Протеин Tree of Life 1 скуп",
+            "Пиво Guinness 0.0 0.5л",
+        ],
+    )
+    def test_no_weight_means_no_invented_product(self, text):
+        """Веса в тексте нет — парсер молчит, а не придумывает граммы (дальше решает ИИ)."""
+        assert extract_products_from_description(text) == []
 
 
 class TestNutritionCalculation:
@@ -64,25 +75,20 @@ class TestNutritionCalculation:
         """Расчет БЖУ для куриного филе"""
         result = calculate_nutrition("куриное филе", 150.0)
 
-        assert result["calories"] > 0
-        assert result["protein"] > 20  # Курица высокобелковая
-        assert result["fats"] < 10  # Филе нежирное
+        # справочник × 1,5
+        assert (result["calories"], result["protein"], result["fats"]) == (169.5, 35.4, 2.8)
 
     def test_buckwheat_nutrition(self):
         """Расчет БЖУ для гречки"""
         result = calculate_nutrition("гречка", 200.0)
 
-        assert result["calories"] > 0
-        assert result["carbs"] > 30  # Гречка высокоуглеводная
-        assert result["protein"] > 5  # Есть белок (в гречке ~4-5г на 100г)
+        assert (result["calories"], result["protein"], result["carbs"]) == (220.0, 8.4, 42.6)
 
     def test_egg_nutrition(self):
         """Расчет БЖУ для яйца"""
         result = calculate_nutrition("яйцо", 55.0)
 
-        assert result["calories"] > 0
-        assert result["protein"] > 5
-        assert result["fats"] > 4
+        assert (result["calories"], result["protein"], result["fats"]) == (78.7, 6.9, 5.2)
 
 
 class TestEdgeCases:
@@ -98,8 +104,7 @@ class TestEdgeCases:
         desc = "Горсть орехов, примерно 30г"
         products = extract_products_from_description(desc)
 
-        # Должен распарсить орехи с примерным весом
-        assert len(products) >= 1
+        assert [p["weight"] for p in products] == [30.0]
 
     def test_product_normalization(self):
         """Нормализация названий продуктов"""
@@ -107,8 +112,7 @@ class TestEdgeCases:
         result1 = calculate_nutrition("куриное филе", 100.0)
         result2 = calculate_nutrition("курица", 100.0)
 
-        # Калории должны быть близки (в пределах 20%)
-        assert abs(result1["calories"] - result2["calories"]) < result1["calories"] * 0.3
+        assert result1 == result2
 
 
 class TestMealContext:
@@ -144,31 +148,6 @@ class TestMealContext:
             f"({latte['calories']} ккал) — это значит GPT путает эти напитки."
         )
 
-    def test_drink_item(self):
-        """Напитки: латте"""
-        desc = "Латте на кокосовом, средний"
-        products = extract_products_from_description(desc)
-
-        # Парсер может не понять напиток без веса - это OK
-        # Проверяем что функция работает
-        assert isinstance(products, list)
-
-    def test_sport_nutrition(self):
-        """Спортпит: протеин"""
-        desc = "Протеин Tree of Life 1 скуп"
-        products = extract_products_from_description(desc)
-
-        # Парсер может не понять "скуп" - это OK
-        assert isinstance(products, list)
-
-    def test_alcohol(self):
-        """Алкоголь: пиво"""
-        desc = "Пиво Guinness 0.0 0.5л"
-        products = extract_products_from_description(desc)
-
-        # Парсер может не понять "л" без граммов - OK
-        assert isinstance(products, list)
-
 
 class TestWeightExtraction:
     """Тесты извлечения веса из текста"""
@@ -183,12 +162,7 @@ class TestWeightExtraction:
 
     def test_milliliters_conversion(self):
         """Конвертация миллилитров"""
-        # Test 1: Simple water
-        desc = "Вода 500мл"
-        products = extract_products_from_description(desc)
-        assert isinstance(products, list)
-
-        # Test 2: Coca-Cola 200ml (Bugfix regression)
+        # Coca-Cola 200ml (Bugfix regression)
         desc_coke = "200 мл Coca-Cola"
         products_coke = extract_products_from_description(desc_coke)
 
@@ -207,10 +181,6 @@ class TestWeightExtraction:
         # 3 яйца ≈ 165г (3 * 55г)
         weights = [p.get("weight", 0) for p in products]
         assert any(150 <= w <= 180 for w in weights)
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])
 
 
 class TestBombbar:

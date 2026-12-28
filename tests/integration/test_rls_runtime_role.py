@@ -1,49 +1,36 @@
 """RLS как второй рубеж (ADR-0014): рантайм-роль hv_app не видит чужих строк
 даже при забытом ``WHERE user_id``.
 
-Нужен настоящий Postgres со схемой на ревизии head (``alembic upgrade head``)
-и URL роли-владельца в ``RLS_TEST_DATABASE_URL``. В CI — шаг job «alembic».
-Тест сам выдаёт ролям hv_app / hv_system LOGIN и одноразовый пароль, поэтому
-против стенда его НЕ запускать.
-
-    RLS_TEST_DATABASE_URL=postgresql://healthvault:postgres@localhost:5432/healthvault \\
-      pytest tests/integration/test_rls_runtime_role.py -v
+Нужен временный Postgres (TEST_POSTGRES_URL, см. tests/support/pg.py): схему и
+пароли рантайм-ролей тест готовит сам.
 """
 
 from __future__ import annotations
 
-import os
 from datetime import date
 
 import pytest
 from sqlalchemy import create_engine, text
-from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import sessionmaker
+from support import pg
 
-OWNER_URL = os.getenv("RLS_TEST_DATABASE_URL")
-pytestmark = pytest.mark.skipif(not OWNER_URL, reason="RLS_TEST_DATABASE_URL не задан (нужен Postgres)")
+pytestmark = pytest.mark.integration
 
 A = 900_000_001
 B = 900_000_002
-TEST_PASSWORD = "rls_test_only"
-
-
-def _role_url(role: str) -> str:
-    return make_url(OWNER_URL).set(username=role, password=TEST_PASSWORD).render_as_string(hide_password=False)
 
 
 @pytest.fixture(scope="module")
-def owner_engine():
-    eng = create_engine(OWNER_URL)
+def owner_engine(owner_url):
+    eng = create_engine(owner_url)
     with eng.begin() as c:
-        for role in ("hv_app", "hv_system"):
-            c.execute(text(f"ALTER ROLE {role} LOGIN PASSWORD '{TEST_PASSWORD}'"))
         c.execute(text("DELETE FROM nutrition_log WHERE user_id IN (:a, :b)"), {"a": A, "b": B})
         c.execute(text("DELETE FROM blood_tests WHERE user_id IN (:a, :b)"), {"a": A, "b": B})
         c.execute(text("DELETE FROM agent_conversations WHERE user_id IN (:a, :b)"), {"a": A, "b": B})
         c.execute(text("DELETE FROM funnel_events WHERE user_id IN (:a, :b)"), {"a": A, "b": B})
+        c.execute(text("DELETE FROM supplements_log WHERE user_id IN (:a, :b)"), {"a": A, "b": B})
         c.execute(text("DELETE FROM users WHERE telegram_id IN (:a, :b)"), {"a": A, "b": B})
         for uid in (A, B):
             c.execute(
@@ -61,6 +48,10 @@ def owner_engine():
                 {"u": uid, "d": date(2026, 11, 1)},
             )
             c.execute(
+                text("INSERT INTO supplements_log (user_id, date, supplement_name) VALUES (:u, :d, 'магний')"),
+                {"u": uid, "d": date(2026, 11, 1)},
+            )
+            c.execute(
                 text("INSERT INTO agent_conversations (user_id, role, content) VALUES (:u, 'user', '{}'::jsonb)"),
                 {"u": uid},
             )
@@ -71,6 +62,7 @@ def owner_engine():
             ("blood_tests", "user_id"),
             ("agent_conversations", "user_id"),
             ("funnel_events", "user_id"),
+            ("supplements_log", "user_id"),
             ("users", "telegram_id"),
         ):
             c.execute(text(f"DELETE FROM {t} WHERE {col} IN (:a, :b)"), {"a": A, "b": B})
@@ -79,14 +71,14 @@ def owner_engine():
 
 @pytest.fixture(scope="module")
 def app_engine(owner_engine):
-    eng = create_engine(_role_url("hv_app"))
+    eng = create_engine(pg.role_url("hv_app"))
     yield eng
     eng.dispose()
 
 
 @pytest.fixture(scope="module")
 def system_engine(owner_engine):
-    eng = create_engine(_role_url("hv_system"))
+    eng = create_engine(pg.role_url("hv_system"))
     yield eng
     eng.dispose()
 
@@ -122,6 +114,7 @@ def test_runtime_role_cannot_ddl(app_engine):
         ("nutrition_log", "user_id"),
         ("blood_tests", "user_id"),
         ("agent_conversations", "user_id"),
+        ("supplements_log", "user_id"),
         ("users", "telegram_id"),
     ],
 )

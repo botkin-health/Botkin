@@ -1432,6 +1432,15 @@ def _apply_eaten_fraction(
     return scaled_items, new_totals
 
 
+def router_eaten_fraction(llm_data: Optional[Dict]) -> Optional[float]:
+    """Доля съеденного из ответа роутера, если process_llm_food_data её применит (0 < x < 1)."""
+    try:
+        fraction = float(((llm_data or {}).get("data") or {}).get("eaten_fraction"))
+    except (TypeError, ValueError):
+        return None
+    return fraction if 0 < fraction < 1 else None
+
+
 def process_llm_food_data(
     llm_data: Dict, description: str = None, anchor_stated_total: bool = False
 ) -> Tuple[List[Dict], Dict[str, float]]:
@@ -1441,11 +1450,8 @@ def process_llm_food_data(
     ккал («по данным сети 506 ккал») можно брать якорем (#629).
     """
     meal_items, totals = _process_llm_food_items(llm_data, description, anchor_stated_total)
-    try:
-        fraction = float(((llm_data or {}).get("data") or {}).get("eaten_fraction"))
-    except (TypeError, ValueError):
-        return meal_items, totals
-    if meal_items and 0 < fraction < 1:
+    fraction = router_eaten_fraction(llm_data)
+    if meal_items and fraction is not None:
         logger.info(f"🍽 eaten_fraction={fraction:g}: делим {len(meal_items)} items, было {totals.get('calories')} ккал")
         return _apply_eaten_fraction(meal_items, totals, fraction)
     return meal_items, totals

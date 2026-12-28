@@ -12,10 +12,11 @@ Endpoints:
   PATCH /api/profile/timezone — update user timezone (called by WebApp on every open)
 """
 
-from datetime import date as date_cls, timedelta
+from datetime import date as date_cls, datetime, timedelta, timezone
 from typing import Optional, Literal
 
 # Date/age math — в таймзоне пользователя (fallback Москва; сервер крутится в UTC).
+from core.health.glucose_stats import GLUCOSE_FUTURE_TOLERANCE  # noqa: E402
 from core.health.quiz_tdee import ACTIVITY_MULTIPLIERS, mifflin_bmr  # noqa: E402
 from core.infra.tz import now_in_user_tz  # noqa: E402
 
@@ -368,8 +369,12 @@ async def get_data_sources(tg_user: dict = Depends(get_tg_user)):
             {"uid": user_id, "cutoff": cutoff_30},
         )
         cgm_last = _scalar(
-            "SELECT DATE(MAX(ts)) FROM glucose_readings WHERE user_id=:uid AND ts >= :cutoff",
-            {"uid": user_id, "cutoff": cutoff_14},
+            "SELECT DATE(MAX(ts)) FROM glucose_readings WHERE user_id=:uid AND ts >= :cutoff AND ts <= :not_future",
+            {
+                "uid": user_id,
+                "cutoff": cutoff_14,
+                "not_future": datetime.now(timezone.utc) + GLUCOSE_FUTURE_TOLERANCE,
+            },
         )
 
         # health_token нужен только для inline_token-источников, только когда не подключены.

@@ -170,3 +170,8 @@ archive/
 # Системный промпт роутера еды — часть кода, не данные (ADR-0009)
 !core/llm/prompts/
 !core/llm/prompts/*.txt
+
+# Графики из скриптов анализа строятся на личных данных
+scripts/**/*.png
+scripts/**/*.jpg
+scripts/**/*.pdf

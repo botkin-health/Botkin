@@ -31,14 +31,19 @@ from aiogram.filters import Command
 from aiogram.filters.callback_data import CallbackData
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
+from config.settings import public_base_url
+
 logger = logging.getLogger(__name__)
 router = Router()
 
-# Хост API, который коннектор Claude Desktop дёргает для обмена PAT→JWT.
-# Дефолт переведён на botkin.health (#387, вывод legacy-домена orangegate) —
-# nginx-location /api/ на botkin.health подтверждён рабочим, прод держит
-# BOTKIN_API_BASE=https://botkin.health явно в .env. Overridable для дев-стенда.
-CONNECTOR_API_BASE = os.getenv("BOTKIN_API_BASE", "https://botkin.health")
+
+def connector_api_base() -> str:
+    """Хост API, который коннектор Claude Desktop дёргает для обмена PAT→JWT.
+
+    BOTKIN_API_BASE (прод держит его явно), иначе — публичный адрес этой установки.
+    """
+    return os.getenv("BOTKIN_API_BASE") or public_base_url()
+
 
 MAX_NAME_LEN = 100
 
@@ -259,7 +264,7 @@ async def on_pat_scope_chosen(callback: CallbackQuery, callback_data: PatNewCall
         f"✅ Токен создан — <b>{scope_label(scope)}</b>\n\n"
         "Вставь его в настройки MCP-коннектора Botkin:\n\n"
         f"<code>{token}</code>\n\n"
-        f"Сервер API: <code>{CONNECTOR_API_BASE}</code>\n\n"
+        f"Сервер API: <code>{connector_api_base()}</code>\n\n"
         "⚠️ Токен показан один раз и работает как пароль — храни его в надёжном месте.\n"
         "Список и отзыв подключений — /my_connections.",
         parse_mode="HTML",

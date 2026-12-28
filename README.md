@@ -1,190 +1,102 @@
-# Botkin 🩺
+<p align="center"><img src="docs/landing/assets/botkin-icon-128.png" width="88" alt="Botkin"></p>
+<h1 align="center">Botkin</h1>
+<p align="center">
+  Open-source health companion in Telegram: food, labs, wearables and an AI doctor that sees them together.<br>
+  <a href="https://botkin.health">Website</a> · <a href="https://t.me/Botkin_md_bot">Try the bot</a> · <a href="README.ru.md">По-русски</a> · <a href="docs/INDEX.md">Docs</a>
+</p>
+<p align="center">
+  <a href="https://github.com/botkin-health/Botkin/actions/workflows/test.yml"><img src="https://github.com/botkin-health/Botkin/actions/workflows/test.yml/badge.svg?branch=main" alt="Tests"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue.svg" alt="License: AGPL-3.0"></a>
+  <img src="https://img.shields.io/badge/python-3.11+-yellow.svg" alt="Python 3.11+">
+  <img src="https://img.shields.io/badge/status-alpha-orange.svg" alt="Status: alpha">
+</p>
 
-> **Open-source family health hub** — your medical archive, your wearables, and your private AI assistant, in one self-hostable platform.
-> 🌐 [botkin.health](https://botkin.health) · 🤖 [@Botkin_md_bot](https://t.me/Botkin_md_bot)
+<p align="center">
+  <img src="docs/landing/assets/miniapp-diary.png" width="30%" alt="Food diary">
+  <img src="docs/landing/assets/miniapp-state.png" width="30%" alt="Health overview">
+  <img src="docs/landing/assets/miniapp-supps.png" width="30%" alt="Supplements">
+</p>
 
-[![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
-[![Status: Alpha](https://img.shields.io/badge/status-alpha-orange.svg)](#status)
-[![Python 3.11+](https://img.shields.io/badge/python-3.11+-yellow.svg)](https://www.python.org/downloads/)
-[![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
+Health data usually lives in seven places: a watch app, a scale app, a folder of lab PDFs, a food diary.
+Botkin puts it into one Postgres database you control and lets you ask questions about all of it at once.
 
-**English** · [Русский](#по-русски)
+## What it does
 
----
+- **Food by photo, voice or text.** You confirm a card with calories and macros before anything is saved.
+- **Lab results from PDF or photo.** Units and marker names are normalised, so trends work across laboratories.
+- **Wearables and devices.** Garmin, Apple Health (through Health Auto Export or iOS Shortcuts), Android Health Connect, Withings, Zepp, WHOOP and FreeStyle Libre glucose sensors.
+- **Supplements, weight, blood pressure.** Logged in chat or in the Telegram mini app.
+- **BotkinClaw, the AI agent.** Answers with your own data through 40+ tools, each limited to your account.
+- **PDF report for a doctor** and an **MCP connector** for your own Claude.
 
-Botkin is a self-hostable platform that brings together everything you actually need
-to make sense of your body — and your family's bodies — over time:
+> [!IMPORTANT]
+> Botkin shows and explains your data. It does not diagnose or prescribe. For clinical decisions, see a doctor.
 
-- 📊 **20+ data sources** — Garmin, Apple Health (via Health Auto Export), Zepp/Mi
-  scales, Omron blood pressure, Netatmo, Open-Meteo weather, ActivityWatch screen
-  time, plus manual food/supplement logging via Telegram bot (photo + voice + text)
-- 📋 **Medical archive in EHR style** — structured per-family-member JSON of all
-  your blood tests, ultrasounds, ECGs, MRIs, doctor visits, genetics — with
-  AI-generated interpretation, not just storage
-- 👨‍👩‍👧 **Family vault with row-level security** — each member has their own
-  profile, diagnoses, exam journal; share what you want, keep the rest private
-- 🤖 **AI chat with full context** — your personal Claude (via MCP) sees
-  everything you let it see; no walled garden, no per-feature paywall
-- 🔐 **Hybrid privacy by design** — shared family server holds the medical
-  archive and wearable data; sensitive streams (therapy notes, screen time,
-  personal documents) stay on your own machine via the MCP bridge
-- 🌐 **Multilingual** — Russian-first UI, but parsers and bot handle English
-  too; PDF parsing of lab reports works across major Russian and international labs
+## How it works
 
-### Status
-
-**Alpha.** Started in January 2026, used daily by the founder's family and
-a growing pilot cohort — 31 active accounts as of September 2026. Codebase is
-open under AGPL-3.0 for tech-biohackers who want to self-host. A hosted SaaS
-tier is on the roadmap once costs or user count justify it — no fixed date yet.
-
-This is **not medical advice software**. Botkin is a personal data tool that
-shows you your own information; for clinical decisions, talk to a real doctor.
-
-### Who Botkin is for
-
-- **Now (alpha self-host):** technically competent biohackers who already
-  wrangle their own health stack — Apple Health + Grafana + ChatGPT + scattered
-  PDFs — and want one coherent open-source hub instead of seven duct-taped services.
-- **Soon (Cloud beta):** Russian-speaking adults 35–55 with 5–10 years of
-  accumulated lab results, who want a turnkey hosted version without running
-  Hetzner themselves.
-- **Not yet:** non-technical caregivers with no engineering help, patients
-  seeking diagnoses, clinical providers (concierge longevity clinics — talk
-  to us, this is on the roadmap).
-
-### Support this project
-
-Botkin is built by [Aleksandr Lyskovsky](https://github.com/Lyskovsky) in evenings and
-weekends, together with his sons Oleg and Igor — they write code, review PRs, and fix
-bugs right alongside him. If it's useful to you, please consider sponsoring — donations
-fund infrastructure (server, AI tokens) and, eventually, part-time contributors:
-
-- 💖 **GitHub Sponsors** — *coming soon*
-- 🌍 **Open Collective** — *coming soon*
-- 🏢 **Commercial licensing** (SaaS providers, white-label deployments without AGPL obligations) — **lyskovsky@gmail.com**
-
----
-
-## По-русски
-
-**Botkin** — open-source платформа здоровья для всей семьи: единый медицинский
-архив + данные из носимых устройств + личный AI-ассистент. Self-host под AGPL-3.0
-или будущая платная hosted-версия на [botkin.health](https://botkin.health).
-
-**Что внутри:**
-
-- 📊 **20+ источников данных** — Garmin, Apple Health (через Health Auto Export),
-  Zepp/Mi-весы, Omron АД, Netatmo (воздух дома), погода, ActivityWatch (Screen
-  Time), плюс ручное логгирование еды и добавок через Telegram-бот (фото, голос,
-  текст)
-- 📋 **Медицинский архив в стиле EHR** — структурированный JSON по каждому члену
-  семьи: все анализы крови, мочи, гормоны, УЗИ, ЭКГ, МРТ, приёмы врачей,
-  генетика — с AI-интерпретацией, не просто хранилище
-- 👨‍👩‍👧 **Семейный vault с row-level security** — у каждого члена свой профиль,
-  диагнозы, журнал обследований; делитесь чем хотите, остальное приватно
-- 🤖 **AI-чат с полным контекстом** — ваш личный Claude (через MCP) видит всё что
-  вы ему разрешите; без вендорских ограничений
-- 🔐 **Гибридная приватность** — серверный слой для семьи + локальный приват-слой
-  на вашем компьютере (дневник терапии, Screen Time, личные документы) через MCP-мост
-- 🌐 **Двуязычность** — русский интерфейс, но парсеры PDF и бот понимают
-  английский тоже; работает с лабораториями ИНВИТРО, Атлас, Гемотест и зарубежными
-
-**Статус:** alpha — проект стартовал в январе 2026, ежедневно используется автором
-и семьёй, а вокруг набирается пилотная группа — на сентябрь 2026 это 31 активный
-аккаунт. Пишу его вместе с сыновьями, Олегом и Игорем — они правят код и разбирают
-баги наравне со мной. Сейчас открываем код для tech-биохакеров под AGPL-3.0.
-Hosted-версия — в планах, но без фиксированной даты: запустим, когда расходы или
-число пользователей это оправдают.
-
-> ⚠️ Botkin — это **инструмент для работы с вашими собственными данными**, а не
-> медицинский советник. Для клинических решений — врач.
-
-**Поддержать проект:** GitHub Sponsors и Open Collective — настраиваются.
-Для коммерческой лицензии (SaaS-провайдеры, white-label без обязательств AGPL):
-[lyskovsky@gmail.com](mailto:lyskovsky@gmail.com)
-
-**Связаться:** [@lyskovsky](https://t.me/lyskovsky) · [lyskovsky@gmail.com](mailto:lyskovsky@gmail.com)
-
----
-
-## Телеграм-бот
-
-**Активный бот:** [@Botkin_md_bot](https://t.me/Botkin_md_bot) (display name «Botkin», bot_id 8739688481) — фото/голос/текст логгирование еды, добавки, мини-приложение «Дневник».
-
-Старый `@HealthVault_bot` (bot_id 8500310863) — архив, webhook удалён, новые сообщения не обрабатываются.
-
-Код бота — в `telegram-bot/`; пишет в PostgreSQL (`nutrition_log`, `supplements_log`, `weights`). Распознавание еды: LLM (фото/текст) → приоритет веса из текста над стандартной порцией, время по Москве (MSK), напитки 0 ккал (Cola Zero и т.п.).
-
----
-
-## Основные файлы
-
-- **`HEALTH.md`** — профиль здоровья, спорт, питание, добавки
-- **`KNOWLEDGE_BASE.md`** — база знаний по медицинским анализам
-- **`ROADMAP.md`** — план развития проекта
-
-## Использование
-
-Проект работает на выделенном сервере Hetzner. Локальный запуск не поддерживается.
-
-**Деплой — только через GitHub Actions.** Workflow «Deploy prod»: Actions → «Deploy prod» →
-Run workflow, или из CLI:
-```bash
-gh workflow run deploy-prod.yml -f branch=main
+```mermaid
+flowchart LR
+  U([You]) --> TG[Telegram bot<br>and mini app]
+  D[Watches, scales,<br>glucose sensors] --> API[FastAPI webhooks<br>and scheduled sync]
+  TG --> CORE[Core logic<br>food, labs, calculations]
+  API --> DB[(PostgreSQL<br>row-level security)]
+  CORE --> DB
+  CORE <--> LLM[LLM providers]
+  AGENT[BotkinClaw agent] --> TOOLS[Agent tools<br>JWT per user] --> DB
+  TG --> AGENT
+  AGENT <--> LLM
+  MCP[Your own Claude] -->|MCP| TOOLS
 ```
 
-Workflow собирает Docker-образ бота, пушит в GHCR и по SSH тянет его на сервере
-(pull-only, без сборки на сервере). Подробнее: `docs/DEPLOYMENT.md`.
+| Folder | Contents |
+|---|---|
+| `telegram-bot/` | Bot handlers, FastAPI webhooks, mini app, dashboard |
+| `core/` | Food parsing, lab normalisation, health calculations, agent |
+| `services/` | Reports and summaries |
+| `database/` | SQLAlchemy models, Alembic migrations, row-level security |
+| `scripts/` | Device importers, server jobs, evaluation of food recognition |
+| `tests/` | 3,000+ unit tests that run in under a minute without API keys |
 
-**Диагностика:**
+Worth reading if you want to see how decisions are made here:
+[architecture decision records](docs/architecture/decisions/README.md),
+[choosing a food model on 111 real cases](docs/architecture/decisions/0009-food-parsing-model-and-prompt.md),
+[database roles and row-level security](docs/architecture/decisions/0014-db-runtime-role-and-rls.md).
+
+## Run your own copy
+
+You need Docker, a bot token from [@BotFather](https://t.me/BotFather), and Anthropic and OpenAI API keys.
+
 ```bash
-./scripts/util/diagnose_server.sh
+git clone https://github.com/botkin-health/Botkin.git
+cd Botkin
+cp .env.example .env        # fill in the first block
+docker compose up -d --build
+docker compose logs -f bot
 ```
 
----
+This starts Postgres, applies migrations and runs the bot in polling mode, so no domain is needed.
+The mini app and device webhooks need a public HTTPS address: see [self-hosting](docs/self-hosting.md).
 
-## Источники данных
+## Where data goes
 
-### Из бота Botkin (PostgreSQL)
-| Тип данных | Таблица БД | Описание |
-|------------|------------|----------|
-| **Питание** | `nutrition_log` | Ежедневные записи еды + фото блюд. Подсчет КБЖУ. |
-| **Витамины** | `supplements_log` | Лог приема добавок. |
-| **Вес и состав тела** | `weights` | Данные с умных весов (Zepp Life) и Apple Health. |
+Records live in your Postgres. Photos, voice, documents and agent questions are sent to the LLM providers
+whose keys you configure. Read [security and privacy](docs/user_guide/ru/security.md) (in Russian) before storing real medical data.
 
-### Локальные данные (файлы)
-| Папка / Файл | Содержимое |
-|--------------|------------|
-| `KNOWLEDGE_BASE.md` | Сводная таблица всех анализов с 2009 года. |
-| `HEALTH.md` | Профиль здоровья. Цели, привычки, диагнозы. |
-| `data/blood-tests/` | PDF анализов крови. |
-| `data/medical-records/` | Заключения врачей, ЭКГ. |
-| `data/garmin/` | Garmin Connect: пульс, тренировки, сон, HRV, Body Battery. |
-| `data/apple-health/` | Экспорты из Apple Health. |
-| `data/activities/` | Экранное время, Chrome история, шаги. |
+## Status
 
-### Где искать ответ на вопрос?
+Alpha. The author's family and a small pilot group use it; the interface is in Russian. The schema may change
+between versions, with migrations provided. Plans are in the [roadmap](docs/ROADMAP.md).
 
-| Вопрос | Где искать |
-|--------|-----------|
-| *"Как изменился вес за год?"* | Таблица `weights` (БД), затем `HEALTH.md`. |
-| *"Какой у меня висцеральный жир?"* | `weights.visceral_fat` (БД). |
-| *"Пил ли я вчера витамин Д?"* | `supplements_log` (БД). |
-| *"Результаты анализа тестостерона"* | `KNOWLEDGE_BASE.md`, затем `data/hormones/`. |
-| *"Мои цели по здоровью"* | `HEALTH.md` (раздел "Цели и приоритеты"). |
+## Contributing
 
----
+Bug reports, device integrations and translations are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md).
+Report vulnerabilities privately, as described in [SECURITY.md](SECURITY.md).
 
-## Лицензия
+Built by [Aleksandr Lyskovsky](https://github.com/Lyskovsky) with his sons Oleg and Igor and
+[other contributors](https://github.com/botkin-health/Botkin/graphs/contributors).
+Named after [Sergey Botkin](https://en.wikipedia.org/wiki/Sergey_Botkin), the physician who treated the patient rather than the disease.
 
-Botkin распространяется под лицензией **[GNU Affero General Public License v3.0 или новее](LICENSE)** (AGPL-3.0-or-later).
+## License
 
-Это значит:
-- **Self-hosting для себя или семьи** — без ограничений
-- **Модификация и распространение кода** — разрешены при условии открытия модификаций под той же лицензией
-- **Запуск как сетевого сервиса (SaaS)** — обязывает опубликовать исходный код всех модификаций, включая серверную часть
-
-Для **коммерческой лицензии** (использование без обязательств AGPL) — пишите: lyskovsky@gmail.com
-
-© 2026 Aleksandr Lyskovsky
+[AGPL-3.0-or-later](LICENSE). If you run a modified version as a network service, you must offer its source code to its users.
+For a commercial license, write to lyskovsky@gmail.com.

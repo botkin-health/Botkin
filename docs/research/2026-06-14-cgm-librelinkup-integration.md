@@ -5,7 +5,7 @@
 
 
 **Дата:** 2026-06-14 (интеграция), дополнено 2026-06-17 (Cloudflare/476 deep-dive)
-**Статус:** в проде (Alex, Nika); архитектурное решение — [ADR-0005](../architecture/decisions/0005-cgm-librelinkup-integration.md)
+**Статус:** в проде; архитектурное решение — [ADR-0005](../architecture/decisions/0005-cgm-librelinkup-integration.md)
 
 > Зачем этот doc: код CGM будут править сторонние разработчики. Здесь — как устроена интеграция, какие грабли уже найдены, и на чём основаны решения (опыт автоматизаторов + реверс-инжиниринг API).
 
@@ -75,6 +75,7 @@
 | `User-Agent: Mozilla/5.0 (iPhone; CPU OS 17_4_1...)` инъекция в `pylibrelinkup.HEADERS` | [#139](https://github.com/botkin-health/Botkin/issues/139) | ✅ в проде |
 | Персист JWT в `data/cache/llu_token.json` (0o600) — логин редкое событие | [#135](https://github.com/botkin-health/Botkin/issues/135) | ✅ в проде |
 | Exponential backoff 15м→30м→60м→120м при 476; `LoginOnCooldownError` | [#141](https://github.com/botkin-health/Botkin/issues/141) | ✅ в проде |
+| Доп. followers: клиент, токен (`llu_token_<регион>_<хеш>.json`) и backoff (`llu_backoff_<регион>_<хеш>.json`) — на аккаунт; при 476 на паузу встаёт весь регион (`llu_backoff_<регион>.json`), бан идёт по IP. Старый `llu_token_<регион>.json` не читается: чей в нём токен, определить нельзя | — | в коде |
 | Кастомный TLS cipher (Python `HTTPAdapter`) — спуфинг TLS fingerprint | — | ❌ не реализовано, запас на будущее |
 
 **Anti-patterns:**

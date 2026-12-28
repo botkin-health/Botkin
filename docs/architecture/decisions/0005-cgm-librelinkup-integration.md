@@ -44,7 +44,7 @@
 
 ## Ссылки
 
-- Research + troubleshooting: [docs/researches/2026-06-14-cgm-librelinkup-integration.md](../../researches/2026-06-14-cgm-librelinkup-integration.md)
+- Research + troubleshooting: [docs/research/2026-06-14-cgm-librelinkup-integration.md](../../research/2026-06-14-cgm-librelinkup-integration.md)
 - PR/issue: #96 (интеграция), #129 (таймзона + on-demand + /sync), #135 (персист токена), #139 (User-Agent), #141 (backoff)
 - Опыт сообщества: nightscout-librelink-up [#146](https://github.com/timoschlueter/nightscout-librelink-up/issues/146), [#182](https://github.com/timoschlueter/nightscout-librelink-up/issues/182); [reverse-engineering API dump](https://gist.github.com/khskekec/6c13ba01b10d3018d816706a32ae8ab2)
 - Клиент: [robberwick/pylibrelinkup](https://github.com/robberwick/pylibrelinkup)

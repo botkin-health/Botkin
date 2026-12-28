@@ -18,7 +18,9 @@
   - Явная единица маркера (поле <ключ>_unit, напр. hs_CRP_unit="mg/dl") важнее
     алиас-фактора и признака US-панели: множитель выводится из единицы (масса/моль
     на объём, SI-приставки, MOLAR_MASS для масса↔моль). Нераспознанная единица
-    (Ед/л, МЕ/мл, 10^9/л) значение не меняет.
+    (Ед/л, МЕ/мл, 10^9/л) значение не меняет. Масса вместо моль (или наоборот)
+    без известной молярной массы — маркер пропускаем с warning: Lp(a) 75 нмоль/л
+    нельзя показать как 75 г/л.
 
 Множители конверсии (сырой → каноническая единица), с источниками:
   insulin:  pmol/L → µIU/mL = ÷6.945   (1 µIU/mL = 6.945 pmol/L)
@@ -145,7 +147,7 @@ CANONICAL: dict[str, CanonicalMarker] = {
         "%", {"neutrophils_percent": 1, "neutrophils_seg": 1, "neutrophils_seg_pct": 1, "neut_pct": 1}
     ),
     # bare "neutrophils" у Александра = абс. число (×10⁹/л) — НЕ алиас.
-    # neut_pct (К+31, Андрей) = общий % нейтрофилов (сегменто+палочко) — это %, безопасный алиас.
+    # neut_pct (К+31) = общий % нейтрофилов (сегменто+палочко) — это %, безопасный алиас.
     "monocytes": CanonicalMarker(
         "%", {"monocytes": 1, "monocytes_percent": 1, "monocytes_rel": 1, "monocytes_pct": 1, "mon_pct": 1}
     ),
@@ -291,7 +293,19 @@ MOLAR_MASS: dict[str, float] = {
     "FT3": 650.97,  # пг/мл → пмоль/л ×1.536
     "PTH_intact": 9425.0,  # пмоль/л → пг/мл ×9.425 (как алиас pth_pmol_l)
     "testosterone": 288.42,
+    "vitamin_D": 400.64,  # 25-OH-D3: 1 нг/мл = 2.496 нмоль/л
+    "vitamin_B12": 1355.37,  # цианокобаламин: пмоль/л → пг/мл ×1.355 (как алиас vitamin_b12_pmol_l)
+    "folic_acid": 441.4,  # 1 нг/мл = 2.266 нмоль/л
+    "magnesium": 24.305,
+    "zinc": 65.38,
+    "cortisol": 362.46,
+    "homocysteine": 135.18,
+    "urea": 60.06,
 }
+
+# Активность (мкЕд/мл) из молярной единицы — не выводится из молярной массы:
+# canon_key → сколько моль/л в одной канонической единице. Инсулин: 1 мкЕд/мл = 6.945 пмоль/л.
+_MOLAR_PER_CANON_UNIT: dict[str, float] = {"insulin": 6.945e-12}
 
 # Кириллица → латиница (порядок важен: длинные префиксы раньше коротких).
 _UNIT_TRANSLIT = (
@@ -347,6 +361,8 @@ def _explicit_unit_factor(canon_key: str, unit: str) -> float | None:
     оставляет прежнее поведение (алиас-фактор + US_TO_METRIC).
     """
     raw = parse_concentration_unit(unit)
+    if raw is not None and raw[0] == "molar" and canon_key in _MOLAR_PER_CANON_UNIT:
+        return raw[1] / _MOLAR_PER_CANON_UNIT[canon_key]
     canon = parse_concentration_unit(CANONICAL[canon_key].unit)
     if raw is None or canon is None:
         return None
@@ -358,6 +374,13 @@ def _explicit_unit_factor(canon_key: str, unit: str) -> float | None:
     if raw[0] == "mass":  # г/л → моль/л
         return raw[1] / mw / canon[1]
     return raw[1] * mw / canon[1]  # моль/л → г/л
+
+
+def _is_incompatible_unit(canon_key: str, unit: str) -> bool:
+    """Единица распознана, но это масса вместо моль (или наоборот), а молярной массы нет."""
+    raw = parse_concentration_unit(unit)
+    canon = parse_concentration_unit(CANONICAL[canon_key].unit)
+    return raw is not None and canon is not None and raw[0] != canon[0] and canon_key not in MOLAR_MASS
 
 
 def _num(v) -> float | None:
@@ -478,9 +501,12 @@ def to_canonical(
         # признака US-панели: если её удалось распознать — берём её множитель.
         unit = values.get(raw_key + UNIT_FIELD_SUFFIX)
         has_unit = isinstance(unit, str) and bool(unit.strip())
-        if has_unit and CANONICAL[canon_key].unit == "%" and unit.strip() != "%":
+        if has_unit and CANONICAL[canon_key].unit == "%" and "%" not in unit:
             # Абсолютное число под %-ключом (lymphocytes=2.14, unit "10^9/L") — не доля.
             warnings.append(f"{canon_key}={raw_val} {unit}: единица не %, пропущено")
+            continue
+        if has_unit and _is_incompatible_unit(canon_key, unit):
+            warnings.append(f"{canon_key}={raw_val} {unit}: не переводится в {CANONICAL[canon_key].unit}, пропущено")
             continue
         unit_factor = _explicit_unit_factor(canon_key, unit) if has_unit else None
         if unit_factor is not None:

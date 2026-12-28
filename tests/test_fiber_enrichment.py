@@ -44,7 +44,7 @@ def test_fiber_per_100g_psyllium_variants():
 
 
 def test_estimate_fiber_psyllium_for_nika_case():
-    """Регрессия: Ника залогала «Псиллиум 3г», LLM вернул fiber=0,
+    """Регрессия: пользователь записал «Псиллиум 3г», LLM вернул fiber=0,
     enrich_items_with_fiber должен дать ~2.5г клетчатки.
     Python round() использует банковское округление: 2.55 → 2.5."""
     assert estimate_fiber("Псиллиум", 3) == 2.5  # 85 × 3 / 100 = 2.55 → 2.5

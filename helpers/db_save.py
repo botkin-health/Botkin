@@ -94,6 +94,7 @@ def normalize_item_to_canonical(item: Dict[str, Any]) -> Dict[str, Any]:
     return canonical
 
 
+MAX_SAME_MEAL_ROWS = 20  # сколько отдельных записей с одним ключом допускаем за приём
 MEAL_NAME_MAX_LEN = 255  # = nutrition_log.meal_name String(255)
 
 
@@ -213,38 +214,41 @@ def save_meal_to_db(meal_data: dict, meal_name: str = None, user_id: int = None)
         # Сохраняем в БД
         db = SessionLocal()
         try:
-            try:
-                log = create_nutrition_log(
-                    db,
-                    user_id=user_id,
-                    date=meal_date,
-                    meal_time=meal_time,
-                    meal_name=meal_name,
-                    items=items,
-                    totals=totals,
-                    photo_paths=photo_paths,
-                    status="plan" if meal_data.get("is_plan") else "eaten",
-                )
-            except IntegrityError:
-                # Повторная отправка того же блюда (двойной тап «Сохранить» или
-                # ретрай вебхука Telegram) упирается в уникальный ключ
-                # (user_id, date, meal_time, meal_name). Раньше это было
-                # необработанным исключением: транзакция оставалась битой, а
-                # пользователь получал ветку ошибки, хотя еда уже записана.
-                # Прецедент 20.09.2026 (Alex, «Обед: Панини…» дважды за 15 сек) —
-                # единственные две ошибки бота за ту неделю.
-                db.rollback()
-                existing = get_nutrition_log_by_key(db, user_id, meal_date, meal_time, meal_name)
-                if existing is None:
-                    raise
-                logger.info(
-                    "Meal already logged, reusing row id=%s: %s on %s at %s",
-                    existing.id,
-                    meal_name,
-                    meal_date,
-                    meal_time,
-                )
-                return existing.id
+            # Уникальный ключ (user_id, date, meal_time, meal_name) срабатывает в двух
+            # разных случаях, и путать их нельзя:
+            #  1) повтор того же сохранения (двойной тап, ретрай вебхука Telegram,
+            #     прецедент 20.09.2026) — возвращаем уже записанную строку;
+            #  2) другая еда в том же приёме: карточки агента дают всему обеду
+            #     «Обед» и 13:00, и забытый хлеб молча терялся — пишем «Обед (2)».
+            # Повтор — то же содержимое, если это не заведомо новая карточка
+            # (у неё есть id, и её ещё не пробовали сохранить).
+            is_new_card = meal_data.get("preview_message_id") is not None and not meal_data.get("save_attempted")
+            base_name = meal_name
+            for attempt in range(1, MAX_SAME_MEAL_ROWS + 1):
+                if attempt > 1:
+                    suffix = f" ({attempt})"
+                    meal_name = base_name[: MEAL_NAME_MAX_LEN - len(suffix)] + suffix
+                try:
+                    log = create_nutrition_log(
+                        db,
+                        user_id=user_id,
+                        date=meal_date,
+                        meal_time=meal_time,
+                        meal_name=meal_name,
+                        items=items,
+                        totals=totals,
+                        photo_paths=photo_paths,
+                        status="plan" if meal_data.get("is_plan") else "eaten",
+                    )
+                    break
+                except IntegrityError:
+                    db.rollback()
+                    existing = get_nutrition_log_by_key(db, user_id, meal_date, meal_time, meal_name)
+                    if existing is None or attempt == MAX_SAME_MEAL_ROWS:
+                        raise
+                    if not is_new_card and existing.items == items:
+                        logger.info("Meal already logged, reusing row id=%s: %s", existing.id, meal_name)
+                        return existing.id
             logger.info(f"Meal saved to DB: {meal_name} on {meal_date} at {meal_time}")
             return log.id
         finally:
@@ -374,6 +378,13 @@ def save_bp_to_db(
         source = "e2e_test"
     if user_id is None:
         raise ValueError("save_bp_to_db: user_id is required")
+
+    from core.health.blood_pressure import is_plausible_bp
+
+    # Последний рубеж: вызывающий сам показывает человеку просьбу перепроверить.
+    if not is_plausible_bp(systolic, diastolic):
+        logger.warning("save_bp_to_db: неправдоподобный замер не записан (source=%s)", source)
+        return False
 
     if measured_at is None:
         measured_at = now_in_user_tz(user_id)

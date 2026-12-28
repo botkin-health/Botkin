@@ -212,3 +212,35 @@ def test_fresh_when_last_point_recent(client, db_session):
     body = client.get("/api/agent/recent_glucose", params={"hours": 24}).json()
     assert body["is_stale"] is False
     assert body["last_point_age_min"] < 30
+
+
+# ── Точки из будущего и вес по времени ───────────────────────────────────────
+
+
+def test_future_points_ignored_by_tools(client, db_session):
+    now = datetime.now(timezone.utc)
+    _seed_readings(db_session, now - timedelta(hours=2), count=12, value=5.0)
+    _seed_readings(db_session, now + timedelta(days=3), count=5, value=20.0)
+
+    recent = client.get("/api/agent/recent_glucose", params={"hours": 24}).json()
+    assert recent["total_count"] == 12 and recent["stats"]["max"] == 5.0
+    stats = client.get("/api/agent/glucose_stats", params={"days": 7}).json()
+    assert stats["stats"]["count"] == 12 and stats["stats"]["max"] == 5.0
+
+
+def test_last_point_ever_is_not_from_future(client, db_session):
+    now = datetime.now(timezone.utc)
+    _seed_readings(db_session, now - timedelta(days=30), count=3)
+    _seed_readings(db_session, now + timedelta(days=30), count=2)
+    body = client.get("/api/agent/recent_glucose", params={"hours": 24}).json()
+    assert body["total_count"] == 0
+    assert body["all_time_count"] == 3 and body["days_since_last_point"] >= 29
+
+
+def test_tools_tir_weighted_by_time(client, db_session):
+    """Агент и дашборд обязаны называть один и тот же TIR."""
+    start = datetime.now(timezone.utc) - timedelta(hours=3)
+    _seed_readings(db_session, start, count=12, step_min=5, value=6.0)
+    _seed_readings(db_session, start + timedelta(hours=1), count=4, step_min=15, value=12.0)
+    for url, params in (("recent_glucose", {"hours": 24}), ("glucose_stats", {"days": 1})):
+        assert client.get(f"/api/agent/{url}", params=params).json()["stats"]["tir_pct"] == 50.0

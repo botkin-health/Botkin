@@ -261,7 +261,7 @@ core/
 
 **Отзыв:** `/my_connections` в боте показывает список PAT с кнопкой «❌ Отозвать» (soft-delete через `revoked_at`; уже выданные JWT доживают до истечения своего TTL ~5 мин).
 
-Дизайн и отклонённые альтернативы — [ADR-0006](../architecture/decisions/0006-mcp-connector-pat-jwt.md) и `docs/researches/2026-06-28-mcp-connector.md`.
+Дизайн и отклонённые альтернативы — [ADR-0006](../architecture/decisions/0006-mcp-connector-pat-jwt.md) и `docs/research/2026-06-28-mcp-connector.md`.
 
 ---
 
@@ -398,7 +398,7 @@ ssh root@116.203.213.137 "docker ps | grep healthvault"
 gh workflow run deploy-prod.yml -f branch=main
 
 # тесты локально (dummy-ключи из tests/conftest.py, DATABASE_URL не нужна — in-memory SQLite)
-PYTHONPATH=. pytest tests/ -v --ignore=tests/integration --ignore=tests/test_nutrition_parsing.py
+PYTHONPATH=. pytest tests/ -v
 ```
 
 Подробнее про деплой (GHCR-образ, `docker-compose.prod.yml` pull-only) — `04_workflows.md` §1 и `docs/DEPLOYMENT.md`.

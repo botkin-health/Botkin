@@ -30,6 +30,10 @@ from datetime import datetime
 from statistics import mean
 import json
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from core.health.blood_pressure import is_plausible_bp  # noqa: E402
 
 _parser = argparse.ArgumentParser(description="Импорт Apple Health XML одного пользователя в PostgreSQL")
 _parser.add_argument("--user-id", type=int, required=True, help="telegram_id пользователя")
@@ -517,6 +521,7 @@ for dt, v in bp_dia_records:
     bp_dia_map[dt.date().isoformat()].append((dt, v))
 
 bp_pairs = []
+bp_skipped = 0
 for sys_dt, sys_v in sorted(bp_sys_records, key=lambda x: x[0]):
     d = sys_dt.date().isoformat()
     candidates = bp_dia_map.get(d, [])
@@ -524,7 +529,12 @@ for sys_dt, sys_v in sorted(bp_sys_records, key=lambda x: x[0]):
         continue
     closest = min(candidates, key=lambda x: abs((x[0] - sys_dt).total_seconds()))
     if abs((closest[0] - sys_dt).total_seconds()) < 120:
-        bp_pairs.append((sys_dt, sys_v, closest[1]))
+        if is_plausible_bp(sys_v, closest[1]):
+            bp_pairs.append((sys_dt, sys_v, closest[1]))
+        else:
+            bp_skipped += 1
+if bp_skipped:
+    print(f"  пропущено неправдоподобных замеров давления: {bp_skipped}", flush=True)
 
 # ── Все дни ───────────────────────────────────────────────────────────────────
 all_days = sorted(

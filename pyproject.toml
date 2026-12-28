@@ -48,10 +48,13 @@ ignore = [
 "database/crud.py" = ["F821"]
 
 [tool.pytest.ini_options]
-# Исключаем integration-тесты из дефолтного запуска (требуют живой БД / API)
-addopts = "-m 'not integration'"
+# Обычный запуск — без базы, сети и денег. Остальное включается явно: -m integration,
+# -m e2e, -m live (см. docs/testing.md).
+addopts = "-m 'not integration and not e2e and not live'"
 markers = [
-    "integration: тесты требующие реальной БД на сервере или внешних API (pytest -m integration)",
+    "integration: нужен временный Postgres (TEST_POSTGRES_URL)",
+    "e2e: сообщение Telegram → диспетчер → Postgres → ответ; нужен TEST_POSTGRES_URL",
+    "live: настоящая модель ИИ, стоит денег; только вручную",
 ]
 
 [tool.mypy]

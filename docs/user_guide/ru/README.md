@@ -1,50 +1,15 @@
-# Botkin User Guide (RU)
+# Руководство пользователя Botkin
 
-Пользовательский гайд для Botkin, собирается MkDocs с темой Material.
+Открой [@Botkin_md_bot](https://t.me/Botkin_md_bot) и отправь `/start`.
 
-## Структура
+- [Бот: еда, вес, давление, добавки](telegram-bot.md)
+- [Мини-приложение](mini-app.md)
+- [Дашборд](dashboard.md)
+- [Подключить Apple Health](apple-health.md)
+- [Анализы и медицинский архив](knowledge-base.md)
+- [Подключить свой Claude](mcp-claude-desktop.md)
+- [Безопасность и приватность](security.md)
+- [Частые вопросы](faq.md)
+- [Как это устроено](architecture.md)
 
-```
-docs/user_guide/ru/
-├── mkdocs.yml          # конфиг MkDocs
-├── docs/               # markdown-страницы
-│   ├── index.md
-│   ├── start.md
-│   ├── commands.md
-│   ├── dashboard.md
-│   ├── mcp.md
-│   ├── faq.md
-│   └── changelog.md
-├── README.md           # этот файл
-└── DEPLOY.md           # инструкция деплоя на прод
-```
-
-## Локальный запуск
-
-Требуется Python 3.9+.
-
-```bash
-cd docs/user_guide/ru
-pip install mkdocs-material
-mkdocs serve
-```
-
-Откроется на `http://127.0.0.1:8000/guide/`. Любая правка `*.md` или `mkdocs.yml` — live reload.
-
-## Сборка
-
-```bash
-mkdocs build
-```
-
-Результат — в `docs/user_guide/ru/site/`. Эта папка статична: HTML + CSS + JS, можно отдавать любым веб-сервером.
-
-## Деплой
-
-См. [DEPLOY.md](DEPLOY.md).
-
-## Правки
-
-- Изменения текста — в `docs/*.md`.
-- Изменения навигации, темы, шапки — в `mkdocs.yml`.
-- Не коммитьте `site/` — это билд-артефакт (добавьте в `.gitignore`, если ещё не там).
+[← Документация](../../INDEX.md)

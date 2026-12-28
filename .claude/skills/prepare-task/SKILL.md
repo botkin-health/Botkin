@@ -13,7 +13,7 @@ description: Берёт задачу Botkin в работу и готовит п
 - **Worktree:** `.claude/worktrees/<ветка, `/` → `+`>` (напр. ветка `fix/foo` → `.claude/worktrees/fix+foo`).
 - **Ветки:** `feat/ fix/ chore/ refactor/ test/ docs/` + короткий слаг. Номер issue в имя ветки НЕ кладём — связь через PR (`Closes #N`).
 - **Коммиты:** conventional, **на русском**, со scope (напр. `fix(nutrition): …`). Атомарные, со ссылкой на issue.
-- **Проверки (gate):** `ruff check .` · `ruff format --check .` · `PYTHONPATH=. pytest tests/ --ignore=tests/integration --ignore=tests/test_nutrition_parsing.py`. (mypy сконфигурён, но в CI не гоняется — опционально.)
+- **Проверки (gate):** `ruff check .` · `ruff format --check .` · `PYTHONPATH=. pytest tests/`. (mypy сконфигурён, но в CI не гоняется — опционально.)
 - **Язык общения и записей в трекер:** русский.
 
 Любой шаг упал/неоднозначен → **СТОП**, спросить пользователя. Не угадывать.
@@ -65,7 +65,7 @@ git worktree add .claude/worktrees/<slug> -b <feat|fix|…>/<slug> origin/dev
 - **Report** — итог фазы комментарием в issue (`gh issue comment <N>`).
 
 ### 4.4 Опц. ресёрч — `/research`
-Если без внешнего знания план мутный. Результат → `docs/researches/YYYY-MM-DD-<тема>.md` (папку создать при первом использовании).
+Если без внешнего знания план мутный. Результат → `docs/research/YYYY-MM-DD-<тема>.md` (папку создать при первом использовании).
 
 ### 4.5 Прожарка плана — `/grill-with-docs`
 Против доменной модели: `CLAUDE.md`, `docs/ai_context/01_architecture.md`, ADR `docs/architecture/decisions/`, `docs/agents/domain.md`.

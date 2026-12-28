@@ -138,6 +138,29 @@ def cmd_enroll(args) -> int:
     print(f"  Pack ok: {pack.name} — {pack.description}")
 
     cfg = _server_config()
+    if args.prompt_output:
+        prompt_path = Path(args.prompt_output)
+    else:
+        prompt_path = PROMPT_DIR / f"{_short_name_from_full(args.name)}.md"
+
+    if args.dry_run:
+        # Выходим до первого обращения к серверу и LLM: профиль и анализы никуда
+        # не уходят, на диск ничего не пишется.
+        print("\n== Plan ==")
+        if args.from_file:
+            prompt_text = Path(args.from_file).read_text(encoding="utf-8")
+            print(f"  Prompt: из файла {args.from_file} ({len(prompt_text)} chars)")
+            print(f"  Prompt preview (first 500 chars):\n---\n{prompt_text[:500]}\n---")
+        else:
+            print("  Prompt: PROFILE.md и knowledge_base.json уйдут в Anthropic API для генерации")
+        print(f"  Prompt artifact: {prompt_path}")
+        print(f"  KB: scp {kb_path} → {cfg.deploy_path}/data/kb/kb_{args.tid}.json")
+        print(f"  DB: UPDATE users SET cohort='{args.cohort}', pack_name='{args.pack}' WHERE telegram_id={args.tid}")
+        if args.send_welcome:
+            print(f"  Welcome: Bot API sendMessage chat_id={args.tid}")
+        print("\n💡 --dry-run: сеть и диск не тронуты, состояние на сервере не проверялось. Запусти без --dry-run.")
+        return 0
+
     state_before = server_deployer.fetch_user_state(telegram_id=args.tid, cfg=cfg)
     print(
         f"  Current server state: cohort={state_before.cohort}, "
@@ -190,10 +213,6 @@ def cmd_enroll(args) -> int:
         blocks = persona_generator.generate_persona(inp)
         prompt_text = persona_generator.render_prompt(inp, blocks, template_path=TEMPLATE_PATH)
 
-    if args.prompt_output:
-        prompt_path = Path(args.prompt_output)
-    else:
-        prompt_path = PROMPT_DIR / f"{_short_name_from_full(args.name)}.md"
     prompt_path.parent.mkdir(parents=True, exist_ok=True)
     prompt_path.write_text(prompt_text, encoding="utf-8")
     print(f"  Prompt artifact saved: {prompt_path} ({len(prompt_text)} chars)")
@@ -208,9 +227,6 @@ def cmd_enroll(args) -> int:
         print(f"  Welcome: Bot API sendMessage chat_id={args.tid}")
     print(f"  Prompt preview (first 500 chars):\n---\n{prompt_text[:500]}\n---")
 
-    if args.dry_run:
-        print("\n💡 --dry-run: ничего не применяется. Запусти без --dry-run.")
-        return 0
     if not _confirm("\nПрименить изменения?", auto_yes=args.yes):
         print("Отменено пользователем.")
         return 1
@@ -278,14 +294,16 @@ def cmd_enroll(args) -> int:
 
 def cmd_unenroll(args) -> int:
     cfg = _server_config()
+    if args.dry_run:
+        print(
+            f"💡 --dry-run: telegram_id={args.tid} → cohort=external, pack=generic, пустой промпт, KB удалить с сервера"
+        )
+        return 0
     state_before = server_deployer.fetch_user_state(telegram_id=args.tid, cfg=cfg)
     print(
         f"Current: cohort={state_before.cohort}, pack={state_before.pack_name}, "
         f"prompt_len={state_before.prompt_length}, kb_on_server={state_before.kb_on_server}"
     )
-    if args.dry_run:
-        print("💡 --dry-run: ничего не применяется.")
-        return 0
     if not _confirm(f"Отозвать enrollment у telegram_id={args.tid}?", auto_yes=args.yes):
         return 1
     try:
@@ -344,6 +362,9 @@ def cmd_refresh_prompt(args) -> int:
     if args.from_file:
         prompt_text = Path(args.from_file).read_text(encoding="utf-8")
         print(f"Using prompt from {args.from_file} ({len(prompt_text)} chars)")
+    elif args.dry_run:
+        print(f"💡 --dry-run: промпт для tid={args.tid} был бы сгенерирован через Anthropic API и записан в БД")
+        return 0
     else:
         fam_folder = Path(args.family_folder)
         kb_data = json.loads((fam_folder / "knowledge_base.json").read_text(encoding="utf-8"))
@@ -409,7 +430,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--from-file", help="Use prompt from file instead of generating")
     p.add_argument("--prompt-output", help="Override where to save prompt artifact")
 
-    p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--dry-run", action="store_true", help="Показать план: без сети и записи файлов")
     p.add_argument("--force", action="store_true", help="Overwrite existing enrollment")
     p.add_argument("--yes", action="store_true", help="Skip confirmation prompt")
     p.add_argument("--send-welcome", action="store_true")
