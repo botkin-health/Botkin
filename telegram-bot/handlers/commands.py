@@ -12,9 +12,11 @@ from datetime import datetime, timedelta
 
 from core.infra.tz import get_user_tz  # noqa: E402
 
+from core.health.caloric_budget import DEFAULT_GOAL_PCT
 from core.health.garmin_data import get_garmin_data_for_date, sync_today_garmin
 from core.health.weekly_nutrition import analyze_weekly_nutrition
 from core.health.nutrition_targets import check_feasibility
+from core.health.onboarding_lists import ALLERGY_KEYS, onboarding_list
 from config.users import is_admin
 from config.settings import public_base_url
 # NOTE: SupplementService imported per-request to support multi-user
@@ -131,7 +133,7 @@ async def cmd_day(message: Message, user_id: int):
     db = None
     try:
         from database import SessionLocal
-        from database.crud import get_user_settings
+        from database.crud import get_user_by_telegram_id, get_user_settings
 
         db = SessionLocal()
         _us = get_user_settings(db, user_id)
@@ -221,7 +223,7 @@ async def cmd_day(message: Message, user_id: int):
 
         goal_pct = targets.get("goal_pct")
         if goal_pct is None:
-            goal_pct = -15
+            goal_pct = DEFAULT_GOAL_PCT
         if goal_pct < 0:
             goal_label = f"дефицит −{-goal_pct}%"
         elif goal_pct > 0:
@@ -325,7 +327,11 @@ async def cmd_day(message: Message, user_id: int):
             )
 
         # Feasibility Warning
-        feasibility_warning = check_feasibility(remaining["calories"], remaining["protein"])
+        user = get_user_by_telegram_id(db, user_id)
+        onboarding = (user.onboarding_data if user else None) or {}
+        # Все ключи сразу: пропущенный второй список — это совет съесть аллерген.
+        allergies = [a for key in ALLERGY_KEYS for a in onboarding_list(onboarding, (key,))]
+        feasibility_warning = check_feasibility(remaining["calories"], remaining["protein"], allergies=allergies)
         if feasibility_warning:
             response_parts.append(f"\n⚠️ <i>{feasibility_warning}</i>")
 
@@ -355,22 +361,26 @@ async def cmd_vitamins(message: Message, user_id: int):
         await message.answer(f"❌ Ошибка: {e}")
 
 
-WEEK_DEFICIT_TARGET_PCT = 15  # цель дефицита, как в /today (×0.85)
 WEEK_DEFICIT_MAX_PCT = 30  # глубже — слишком резкий дефицит
+WEEK_MAINTAIN_TOLERANCE_PCT = 5  # «удержание веса»: отклонение от расхода, которое считаем попаданием
 
 
-def format_week_balance(avg_consumed: float, avg_tdee: float, avg_bmr: float, avg_active_cal: float) -> list[str]:
+def format_week_balance(
+    avg_consumed: float, avg_tdee: float, avg_bmr: float, avg_active_cal: float, goal_pct: int = DEFAULT_GOAL_PCT
+) -> list[str]:
     """Блок «баланс калорий» для /week: расход, дефицит, цель и вывод словами.
 
     Раньше была одна строка «Цель 1922 (-15%) : 263 (11.7%) ✅» — галочка стояла и при
     дефиците 11%, ниже цели, и было непонятно, выполнена ли цель (31.10.2026).
+
+    goal_pct — процент цели пользователя, как в /day: -15 дефицит, 0 удержание, +10 набор.
     """
     if avg_tdee <= 0:
         return ["⚖️ Расход калорий неизвестен (нет данных активности) — дефицит не посчитать."]
 
     deficit = avg_tdee - avg_consumed
     deficit_pct = deficit / avg_tdee * 100
-    target_cal = avg_tdee * (1 - WEEK_DEFICIT_TARGET_PCT / 100)
+    target_cal = avg_tdee * (1 + goal_pct / 100)
 
     lines = [
         "⚖️ Баланс (в среднем за день):",
@@ -380,20 +390,50 @@ def format_week_balance(avg_consumed: float, avg_tdee: float, avg_bmr: float, av
         lines.append(f"• Дефицит: {deficit:.0f} ккал ({deficit_pct:.1f}% от расхода)")
     else:
         lines.append(f"• Профицит: {-deficit:.0f} ккал (съедено больше расхода)")
-    lines.append(f"🎯 Цель: дефицит {WEEK_DEFICIT_TARGET_PCT}% → есть до {target_cal:.0f} ккал")
 
+    less = f"ешь в среднем на ~{avg_consumed - target_cal:.0f} ккал в день меньше."
+    more = f"ешь в среднем на ~{target_cal - avg_consumed:.0f} ккал в день больше."
+
+    if goal_pct == 0:
+        lines.append(f"🎯 Цель: удержание веса → около {target_cal:.0f} ккал")
+        if abs(deficit_pct) <= WEEK_MAINTAIN_TOLERANCE_PCT:
+            lines.append("✅ Цель выполнена.")
+        else:
+            lines.append(f"🟡 Чтобы держать вес, {more if deficit > 0 else less}")
+        return lines
+
+    if goal_pct > 0:
+        lines.append(f"🎯 Цель: профицит {goal_pct}% → есть от {target_cal:.0f} ккал")
+        if avg_consumed >= target_cal:
+            lines.append("✅ Цель выполнена.")
+        else:
+            lines.append(f"🟡 Меньше цели. Чтобы выйти на профицит {goal_pct}%, {more}")
+        return lines
+
+    goal_deficit = -goal_pct
+    lines.append(f"🎯 Цель: дефицит {goal_deficit}% → есть до {target_cal:.0f} ккал")
     if deficit <= 0:
         lines.append("⚠️ Дефицита нет.")
-    elif deficit_pct < WEEK_DEFICIT_TARGET_PCT:
-        lines.append(
-            f"🟡 Дефицит есть, но меньше цели. Чтобы выйти на {WEEK_DEFICIT_TARGET_PCT}%, "
-            f"ешь в среднем на ~{avg_consumed - target_cal:.0f} ккал в день меньше."
-        )
-    elif deficit_pct <= WEEK_DEFICIT_MAX_PCT:
+    elif avg_consumed > target_cal:
+        lines.append(f"🟡 Дефицит есть, но меньше цели. Чтобы выйти на {goal_deficit}%, {less}")
+    elif deficit_pct <= max(WEEK_DEFICIT_MAX_PCT, goal_deficit):
         lines.append("✅ Цель выполнена.")
     else:
-        lines.append(f"⚠️ Дефицит больше {WEEK_DEFICIT_MAX_PCT}% — слишком резко, стоит есть больше.")
+        lines.append(f"⚠️ Дефицит больше {max(WEEK_DEFICIT_MAX_PCT, goal_deficit)}% — слишком резко, стоит есть больше.")
     return lines
+
+
+def _user_goal_pct(user_id: int) -> int:
+    """Процент цели из настроек — тот же, что берёт дневная норма (get_daily_budget)."""
+    from database import SessionLocal
+    from database.crud import get_user_settings
+
+    db = SessionLocal()
+    try:
+        s = get_user_settings(db, user_id)
+        return s.calorie_goal_pct if s and s.calorie_goal_pct is not None else DEFAULT_GOAL_PCT
+    finally:
+        db.close()
 
 
 @router.message(Command("week"))
@@ -442,7 +482,7 @@ async def cmd_week(message: Message, user_id: int):
             f"• Углеводы: {avg_carbs:.0f} г",
             f"• Клетчатка: {avg_fiber:.0f} г (Норма: > 30г)",
             "",
-            *format_week_balance(avg_consumed, avg_tdee, avg_bmr, avg_active_cal),
+            *format_week_balance(avg_consumed, avg_tdee, avg_bmr, avg_active_cal, goal_pct=_user_goal_pct(user_id)),
             "",
             "🔍 Анализ питания:",
         ]
