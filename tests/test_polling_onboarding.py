@@ -100,3 +100,32 @@ async def test_restart_elsewhere_changes_nothing(send, test_db, monkeypatch, env
     _add(test_db, "done", health_token="t")
     assert await send(_update("/restart")) == ([], True)
     assert test_db.get(User, UID).health_token == "t"
+
+
+@pytest.mark.asyncio
+async def test_next_day_only_on_stand(send, test_db, monkeypatch, route_system_session):
+    """/nextday сдвигает записи и счётчик на сутки; вне стенда это обычный текст."""
+    from datetime import timedelta
+
+    from core.infra.tz import now_in_user_tz
+    from core.reminders import first_week
+    from database.models import NutritionLog
+    from middlewares import polling_onboarding as module
+
+    route_system_session(test_db)
+    today = now_in_user_tz(UID).date()
+    state = {**first_week.new_state(today), "status": "on"}
+    test_db.add(User(telegram_id=UID, first_name="Тест", onboarding_step="done", onboarding_data={"first_week": state}))
+    test_db.add(NutritionLog(user_id=UID, date=today, meal_name="Суп", items=[], totals={}))
+    test_db.commit()
+
+    assert "напоминание" not in module._next_day(UID)
+    assert "осталось два любых дня" in module._next_day(UID)
+    test_db.expire_all()
+    assert test_db.query(NutritionLog).one().date == today - timedelta(days=2)
+    assert test_db.get(User, UID).onboarding_data["first_week"]["days"] == [(today - timedelta(days=2)).isoformat()]
+
+    monkeypatch.setenv("BOTKIN_ENV", "prod")
+    with patch.object(module, "_next_day") as shift:
+        assert await send(_update("/nextday")) == ([], True)
+    shift.assert_not_called()

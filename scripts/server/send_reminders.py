@@ -49,7 +49,7 @@ from core.reminders.meal_reminders import (  # noqa: E402
     normalize_times,
     parse_hhmm,
 )
-from core.reminders import day_check, onboarding_nudge  # noqa: E402
+from core.reminders import day_check, first_week, onboarding_nudge  # noqa: E402
 from core.reminders.plan_close import (  # noqa: E402
     PLAN_CLOSE_KEY,
     build_keyboard,
@@ -315,6 +315,78 @@ def dispatch_onboarding_nudge(db, token: str, dry: bool = False, now_fn=None) ->
     return sent
 
 
+def dispatch_first_week(db, token: str, dry: bool = False, now_fn=None) -> int:
+    """«Неделя знакомства»: дни, записанные мимо карточки (мини-апп, ИИ), и одно напоминание.
+
+    Отметка — до отправки, как в dispatch_onboarding_nudge: лучше потерять сообщение, чем прислать два.
+    """
+    from core.infra.tz import get_user_tz  # lazy: патчится в тестах поверх модуля
+    from database.models import NutritionLog, User, log_event
+
+    if now_fn is None:
+
+        def now_fn(tz):
+            return datetime.now(tz)
+
+    def state_of(data) -> dict:
+        return (data or {}).get(first_week.KEY) or {}
+
+    query = db.query(User.telegram_id, User.onboarding_data).filter(User.is_active.is_(True))
+    candidate_uids = [
+        uid
+        for uid, data in query.all()
+        if state_of(data).get("status") == "on" and not first_week.is_ready(state_of(data))
+    ]
+    sent = 0
+    for uid in candidate_uids:
+        try:
+            tz = get_user_tz(uid)
+            now_local = now_fn(tz)
+            user = db.query(User).filter(User.telegram_id == uid).with_for_update().populate_existing().one()
+            data = dict(user.onboarding_data or {})
+            state = state_of(data)
+            if state.get("status") != "on" or first_week.is_ready(state):
+                db.rollback()
+                continue
+            start = datetime.fromisoformat(state["start"]).replace(tzinfo=tz)
+            saved = db.query(NutritionLog.created_at).filter(
+                NutritionLog.user_id == uid, NutritionLog.created_at >= start
+            )
+            days = {(at if at.tzinfo else at.replace(tzinfo=timezone.utc)).astimezone(tz).date() for (at,) in saved}
+            fresh = first_week.add_days(state, days)
+            if fresh:
+                event, text, keyboard = (
+                    "week_day",
+                    first_week.progress_text(fresh),
+                    first_week.progress_keyboard(fresh),
+                )
+            elif first_week.should_remind(state, now_local):
+                fresh = {**state, "reminded": True}
+                event, text, keyboard = "week_reminded", first_week.remind_text(state), None
+            else:
+                db.rollback()
+                continue
+            if dry:
+                db.rollback()
+            else:
+                user.onboarding_data = {**data, first_week.KEY: fresh}
+                log_event(
+                    db,
+                    user_id=uid,
+                    event=event,
+                    track=data.get("track"),
+                    source=data.get("source") or None,
+                    meta={"days": len(fresh["days"])},
+                )
+                db.commit()
+            if _send(token, uid, text, dry, reply_markup=keyboard):
+                sent += 1
+        except Exception:  # noqa: BLE001 — один пользователь не должен срывать рассылку остальным
+            logger.exception("first_week: ошибка для user_id=%s, пропускаю", uid)
+            db.rollback()
+    return sent
+
+
 def run(dry: bool = False) -> int:
     token = os.environ.get("TELEGRAM_BOT_TOKEN")
     if not token and not dry:
@@ -396,6 +468,9 @@ def run(dry: bool = False) -> int:
 
         # --- Одно напоминание бросившим анкету. ---
         sent_total += dispatch_onboarding_nudge(db, token, dry)
+
+        # --- «Неделя знакомства»: счётчик и одно напоминание согласившимся. ---
+        sent_total += dispatch_first_week(db, token, dry)
     finally:
         db.close()
 

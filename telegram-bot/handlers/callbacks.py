@@ -33,6 +33,12 @@ class OnboardingCallback(CallbackData, prefix="onb"):
     action: str  # "start" | "example" | "resume" | "stop" | "food" | "ask" | "q0".."q2"
 
 
+class WeekCallback(CallbackData, prefix="week"):
+    """Кнопки «Недели знакомства» (handlers/first_week.py)."""
+
+    action: str  # "yes" | "no" | "review"
+
+
 class PlanCloseCallback(CallbackData, prefix="plan"):
     """Кнопки вечернего вопроса «план на сегодня доеден целиком?» (#407)."""
 
