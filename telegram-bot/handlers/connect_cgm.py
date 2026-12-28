@@ -16,13 +16,15 @@
      Теперь пользователь вводит креды сам: бот удаляет сообщение с паролем, проверяет
      логин и только потом пишет в cgm_followers уже зашифрованным.
 
-Атрибуция: один flow за раз (asyncio-lock, бот — однопроцессный aiogram). Уже привязанные
+Атрибуция: ждём приглашение только от одного человека за раз (_slot, бот — однопроцессный
+aiogram), а если новых пациентов появилось несколько — не привязываем никого. Уже привязанные
 patient_id (из cgm_connections) исключаются из кандидатов, а запись идёт идемпотентно
 (unique patient_id → IntegrityError = уже занят), чтобы чужой сенсор не переназначить.
 """
 
 import asyncio
 import logging
+import math
 import re
 import time
 
@@ -40,10 +42,37 @@ FOLLOWER_EMAIL = "dr@botkin.health"
 POLL_INTERVAL = 30  # сек между опросами get_patients()
 POLL_TIMEOUT = 600  # 10 мин ждём появления нового пациента
 
-# Один flow подключения одновременно — иначе нельзя однозначно атрибутировать новый patient_id.
-_connect_lock = asyncio.Lock()
+# Кто сейчас ждёт привязки: (telegram_id, до какого момента по _now()). Ровно один —
+# иначе нельзя понять, чей новый patient_id. Захват синхронный, до первого await:
+# с asyncio.Lock внутри фоновой задачи два быстрых нажатия проходили проверку оба.
+_slot: tuple[int, float] | None = None
 # Держим ссылки на фоновые задачи: без этого CPython может собрать task GC до завершения.
 _background_tasks: set[asyncio.Task] = set()
+
+
+def _claim_slot(telegram_id: int) -> str | None:
+    """Занять ожидание. None — занято нами; иначе текст отказа для пользователя."""
+    global _slot
+    if _slot is not None:
+        holder, until = _slot
+        minutes = max(1, math.ceil((until - _now()) / 60))
+        if holder == telegram_id:
+            return f"Уже жду твоё приглашение, ещё до {minutes} мин — как увижу, напишу."
+        return f"Сейчас подключается другой человек. Попробуй через {minutes} мин."
+    _slot = (telegram_id, _now() + POLL_TIMEOUT)
+    return None
+
+
+def _release_slot() -> None:
+    global _slot
+    _slot = None
+
+
+async def _run_connect_flow(message: Message, telegram_id: int) -> None:
+    try:
+        await _connect_flow(message, telegram_id)
+    finally:
+        _release_slot()
 
 
 def detect_new_patient_ids(baseline: set[str], current: list[str]) -> list[str]:
@@ -116,54 +145,59 @@ def _mapping_owner(patient_id: str) -> int | None:
 
 async def _connect_flow(message: Message, telegram_id: int) -> None:
     """Фоновая задача: ждём новый patient_id и привязываем его к пользователю."""
-    async with _connect_lock:
-        loop = asyncio.get_running_loop()
+    loop = asyncio.get_running_loop()
+    try:
+        # baseline = всё, что follower видит сейчас + всё уже привязанное в БД.
+        # Так чужой/ранее-подключённый сенсор не попадёт в кандидаты.
+        baseline = set(await asyncio.to_thread(_fetch_patient_ids))
+        baseline |= await asyncio.to_thread(_mapped_patient_ids)
+    except Exception as e:
+        logger.error(f"connect_cgm: ошибка старта (get_patients): {e}")
+        await message.answer("⚠️ Не удалось связаться с LibreLinkUp. Попробуй позже.")
+        return
+
+    deadline = loop.time() + POLL_TIMEOUT
+    while loop.time() < deadline:
+        await asyncio.sleep(POLL_INTERVAL)
         try:
-            # baseline = всё, что follower видит сейчас + всё уже привязанное в БД.
-            # Так чужой/ранее-подключённый сенсор не попадёт в кандидаты.
-            baseline = set(await asyncio.to_thread(_fetch_patient_ids))
-            baseline |= await asyncio.to_thread(_mapped_patient_ids)
+            current = await asyncio.to_thread(_fetch_patient_ids)
         except Exception as e:
-            logger.error(f"connect_cgm: ошибка старта (get_patients): {e}")
-            await message.answer("⚠️ Не удалось связаться с LibreLinkUp. Попробуй позже.")
+            logger.warning(f"connect_cgm: опрос get_patients упал, повтор: {e}")
+            continue
+        new_ids = detect_new_patient_ids(baseline, current)
+        if not new_ids:
+            continue
+
+        if len(new_ids) > 1:
+            # Чей из них — не узнать. Ошибка дала бы чужую глюкозу в профиле.
+            logger.warning("connect_cgm: %d новых пациентов сразу — не привязываю никого", len(new_ids))
+            await message.answer(AMBIGUOUS_TEXT)
             return
 
-        deadline = loop.time() + POLL_TIMEOUT
-        while loop.time() < deadline:
-            await asyncio.sleep(POLL_INTERVAL)
-            try:
-                current = await asyncio.to_thread(_fetch_patient_ids)
-            except Exception as e:
-                logger.warning(f"connect_cgm: опрос get_patients упал, повтор: {e}")
-                continue
-            new_ids = detect_new_patient_ids(baseline, current)
-            if not new_ids:
-                continue
-
-            patient_id = new_ids[0]
-            try:
-                saved = await asyncio.to_thread(_save_mapping, patient_id, telegram_id)
-            except Exception as e:
-                logger.error(f"connect_cgm: не смог сохранить маппинг {patient_id}: {e}")
-                await message.answer("⚠️ Поймал подключение, но не смог сохранить. Напиши /connect_cgm ещё раз.")
-                return
-            if not saved:
-                # patient_id уже занят другим пользователем — не наш, продолжаем ждать.
-                baseline.add(patient_id)
-                continue
-
-            logger.info(f"connect_cgm: привязал patient {patient_id} → user {telegram_id}")
-            await message.answer(
-                "✅ CGM подключён! Глюкоза начнёт поступать после прогрева сенсора (~1 час).\n"
-                "Дальше данные обновляются автоматически."
-            )
+        patient_id = new_ids[0]
+        try:
+            saved = await asyncio.to_thread(_save_mapping, patient_id, telegram_id)
+        except Exception as e:
+            logger.error(f"connect_cgm: не смог сохранить маппинг {patient_id}: {e}")
+            await message.answer("⚠️ Поймал подключение, но не смог сохранить. Напиши /connect_cgm ещё раз.")
             return
+        if not saved:
+            # patient_id уже занят другим пользователем — не наш, продолжаем ждать.
+            baseline.add(patient_id)
+            continue
 
+        logger.info(f"connect_cgm: привязал patient {patient_id} → user {telegram_id}")
         await message.answer(
-            "⏳ Не увидел приглашение за 10 минут. Проверь, что пригласил "
-            f"`{FOLLOWER_EMAIL}` в LibreLinkUp, и запусти /connect_cgm ещё раз.",
-            parse_mode="Markdown",
+            "✅ CGM подключён! Глюкоза начнёт поступать после прогрева сенсора (~1 час).\n"
+            "Дальше данные обновляются автоматически."
         )
+        return
+
+    await message.answer(
+        "⏳ Не увидел приглашение за 10 минут. Проверь, что пригласил "
+        f"`{FOLLOWER_EMAIL}` в LibreLinkUp, и запусти /connect_cgm ещё раз.",
+        parse_mode="Markdown",
+    )
 
 
 @router.message(Command("connect_cgm"))
@@ -171,6 +205,17 @@ async def cmd_connect_cgm(message: Message) -> None:
     """`/connect_cgm` — подключить непрерывный мониторинг глюкозы (CGM)."""
     await message.answer(CHOOSE_PATH_TEXT, reply_markup=_path_keyboard(), parse_mode="Markdown")
 
+
+# Уже принятое приглашение при повторе попадёт в baseline и «новым» не станет —
+# поэтому сначала отозвать, потом запустить команду, потом пригласить снова.
+AMBIGUOUS_TEXT = (
+    "⚠️ Одновременно пришло несколько приглашений, и я не могу понять, какое из них твоё. "
+    "Чтобы не записать тебе чужую глюкозу, никого не подключил.\n\n"
+    "Как повторить:\n"
+    f"1. В приложении FreeStyle Libre 3 убери {FOLLOWER_EMAIL} из списка LibreLinkUp.\n"
+    "2. Запусти /connect_cgm.\n"
+    "3. Пригласи этот адрес заново."
+)
 
 INSTRUCTIONS = (
     "🩸 *Подключение CGM (FreeStyle Libre 3)*\n\n"
@@ -387,11 +432,16 @@ async def on_path(callback: CallbackQuery, callback_data: CgmPathCallback, state
         return
 
     if callback_data.kind == "invite":
-        if _connect_lock.locked():
-            await callback.answer("Подключение уже выполняется — подожди пару минут", show_alert=True)
+        busy = _claim_slot(callback.from_user.id)
+        if busy:
+            await callback.answer(busy, show_alert=True)
             return
-        await callback.message.answer(INSTRUCTIONS, parse_mode="Markdown")
-        task = asyncio.create_task(_connect_flow(callback.message, callback.from_user.id))
+        try:
+            await callback.message.answer(INSTRUCTIONS, parse_mode="Markdown")
+        except BaseException:
+            _release_slot()
+            raise
+        task = asyncio.create_task(_run_connect_flow(callback.message, callback.from_user.id))
         _background_tasks.add(task)
         task.add_done_callback(_background_tasks.discard)
         await callback.answer()
