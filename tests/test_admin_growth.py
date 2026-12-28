@@ -96,3 +96,38 @@ def test_food_text_is_not_an_agent_question(test_db):
     result = _growth(test_db)
     assert result["funnel"]["asked_agent"] == 0
     assert (result["weeks"][-2]["any"], result["weeks"][-2]["agent"]) == (1, 0)
+
+
+def test_activation_repeat_and_comeback(test_db):
+    """Доли считаются только по тем, у кого срок наблюдения уже вышел."""
+    for uid in (2, 3, 4, 5):
+        _user(test_db, uid)
+    _event(test_db, 2, "onboarding_started", 30)
+    _event(test_db, 2, "quiz_completed", 30)
+    _food(test_db, 2, 30)
+    _food(test_db, 2, 27)  # второй день первой недели
+    _event(test_db, 3, "onboarding_started", 30)
+    _food(test_db, 3, 27)  # позже первых суток, один день
+    _event(test_db, 4, "onboarding_started", 0)  # только что пришёл
+    _food(test_db, 5, 60)
+    _food(test_db, 5, 1)  # вернулся после долгой паузы
+    funnel = _growth(test_db)["funnel"]
+    assert (funnel["activated_24h"], funnel["had_day"]) == (1, 2)
+    assert (funnel["repeated_week1"], funnel["had_week"]) == (1, 2)
+    assert funnel["resurrected"] == 1
+
+
+def test_first_question_uses_onboarding_step(test_db):
+    from database.models import User as U
+
+    for uid, step in ((2, "goal"), (3, "sex"), (4, "done")):
+        test_db.add(U(telegram_id=uid, first_name="x", cohort="external", onboarding_step=step))
+        _event(test_db, uid, "onboarding_started", 5)
+    assert _growth(test_db)["funnel"]["passed_first_question"] == 2
+
+
+def test_short_pause_is_not_a_comeback(test_db):
+    _user(test_db, 2)
+    _food(test_db, 2, 12)
+    _food(test_db, 2, 2)
+    assert _growth(test_db)["funnel"]["resurrected"] == 0

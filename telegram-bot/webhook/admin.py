@@ -273,7 +273,7 @@ input.editable:focus{border-color:var(--b);outline:none;background:var(--bg2)}
 
 <section>
   <h2>📈 Рост <span class="badge" id="growth-badge">…</span></h2>
-  <div class="muted" style="margin-bottom:8px">Без владельца. Активный — написал боту, спросил ИИ, записал еду или добавки. Данные с часов не считаются.</div>
+  <div class="muted" style="margin-bottom:8px">Без владельца. Активный — написал боту, спросил ИИ, записал еду или добавки. Данные с часов не считаются. Польза — еда, добавки или вопрос ИИ.</div>
   <div class="kpi-row" id="growth-funnel"></div>
   <div id="growth-weeks" style="display:flex;overflow-x:auto;gap:6px;align-items:flex-end;height:130px;margin:14px 0"></div>
   <details>
@@ -590,7 +590,8 @@ async function loadGrowth(){
     const full=d.weeks.filter(w=>!w.partial); const last=full[full.length-1];
     $('growth-badge').textContent=(last?num(last.any):0)+' из '+num(d.goal_weekly)+' за полную неделю';
     const pct=(n,of)=>num(of)?' · '+Math.round(100*num(n)/num(of))+'%':'';
-    const steps=[['Начали анкету',f.started,''],['Закончили',f.quiz_completed,pct(f.quiz_completed,f.started)],['Спросили ИИ',f.asked_agent,pct(f.asked_agent,f.started)],['Записали еду',f.logged_food,pct(f.logged_food,f.started)],['Вернулись на 2-й неделе',num(f.returned_week2)+' из '+num(f.matured),pct(f.returned_week2,f.matured)]];
+    const of=(n,m)=>num(n)+' из '+num(m);
+    const steps=[['Начали анкету',f.started,''],['Ответили на 1-й вопрос',f.passed_first_question,pct(f.passed_first_question,f.started)],['Закончилиf.quiz_completed,pct(f.quiz_completed,f.started)],['Спросили ИИ',f.asked_agent,pct(f.asked_agent,f.started)],['Записали еду',f.logged_food,pct(f.logged_food,f.started)],['Польза в первые сутки',of(f.activated_24h,f.had_day),pct(f.activated_24h,f.had_day)],['2 разных дня за 1-ю неделю',of(f.repeated_week1,f.had_week),pct(f.repeated_week1,f.had_week)],['Вернулись на 2-й неделе',of(f.returned_week2,f.matured),pct(f.returned_week2,f.matured)],['Ожили после паузы 14+ дней',f.resurrected,'']];
     $('growth-funnel').innerHTML=steps.map(([l,v,p])=>`<div class="kpi"><div class="l">${esc(l)}</div><div class="v">${esc(v)}<span class="muted" style="font-size:12px">${esc(p)}</span></div></div>`).join('');
     const top=Math.max(1,...d.weeks.map(w=>num(w.any)));
     $('growth-weeks').innerHTML=d.weeks.map(w=>`<div style="flex:1 0 30px;text-align:center;font-size:11px" title="еда ${num(w.food)}, ИИ ${num(w.agent)}, добавки ${num(w.supplements)}">${num(w.any)}<div style="height:${Math.round(80*num(w.any)/top)}px;background:var(--b);opacity:${w.partial?0.4:1};border-radius:4px 4px 0 0"></div><span class="muted">${esc(w.week.slice(8,10)+'.'+w.week.slice(5,7))}</span></div>`).join('');
@@ -1139,6 +1140,13 @@ def _as_utc(value) -> Optional[datetime]:
     return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
 
 
+def _came_back(times: list[datetime], now: datetime) -> bool:
+    """Активен за последние 7 дней после паузы от 14 дней."""
+    recent = [t for t in times if t >= now - timedelta(days=7)]
+    before = [t for t in times if t < now - timedelta(days=7)]
+    return bool(recent and before and min(recent) - max(before) >= timedelta(days=14))
+
+
 def _growth(db, weeks: int, now: Optional[datetime] = None) -> dict:
     """Активные по неделям, когортная воронка и список остановившихся.
 
@@ -1149,10 +1157,10 @@ def _growth(db, weeks: int, now: Optional[datetime] = None) -> dict:
     since = this_monday - timedelta(weeks=weeks - 1)
 
     people = {
-        r[0]: {"name": r[1] or r[2] or str(r[0]), "registered_at": _as_utc(r[3])}
+        r[0]: {"name": r[1] or r[2] or str(r[0]), "registered_at": _as_utc(r[3]), "step": r[4]}
         for r in db.execute(
             text(
-                "SELECT telegram_id, first_name, username, registered_at FROM users "
+                "SELECT telegram_id, first_name, username, registered_at, onboarding_step FROM users "
                 "WHERE COALESCE(cohort, '') <> 'owner'"
             )
         ).fetchall()
@@ -1204,8 +1212,29 @@ def _growth(db, weeks: int, now: Optional[datetime] = None) -> dict:
         if u in matured and cohort[u] + timedelta(days=7) <= ts < cohort[u] + timedelta(days=14)
     }
     asked = {u for u, _ in actions["agent"]}
+    # Полезное действие — то, ради чего человек пришёл. Просто сообщение боту не в счёт.
+    useful: dict[int, list[datetime]] = {}
+    for kind in ("food", "agent", "supplements"):
+        for uid, ts in actions[kind]:
+            useful.setdefault(uid, []).append(ts)
+    day, week = timedelta(days=1), timedelta(days=7)
+    # Доли — только по тем, у кого срок уже вышел, иначе вчерашний новичок занижает итог.
+    had_day = {u for u, ts in cohort.items() if ts + day <= now}
+    had_week = {u for u, ts in cohort.items() if ts + week <= now}
+    activated = {u for u in had_day if any(cohort[u] <= t < cohort[u] + day for t in useful.get(u, []))}
+    repeated = {
+        u for u in had_week if len({t.date() for t in useful.get(u, []) if cohort[u] <= t < cohort[u] + week}) >= 2
+    }
     funnel = {
         "started": len(cohort),
+        "passed_first_question": sum(
+            "quiz_completed" in events[u] or people[u]["step"] not in (None, "", "goal") for u in cohort
+        ),
+        "had_day": len(had_day),
+        "activated_24h": len(activated),
+        "had_week": len(had_week),
+        "repeated_week1": len(repeated),
+        "resurrected": sum(_came_back(times, now) for times in useful.values()),
         "quiz_completed": sum("quiz_completed" in events[u] for u in cohort),
         "asked_agent": len(asked & cohort.keys()),
         "logged_food": len(first_food.keys() & cohort.keys()),
