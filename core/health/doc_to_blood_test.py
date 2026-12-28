@@ -8,7 +8,9 @@
 
 Контракт как у `scripts/import/kb_to_blood_tests.py::_extract_rows` — в `values`
 уезжают **сырые** ключи, канонизация происходит на чтении через
-`core.health.kb_schema.to_canonical` (унификация 01.06.2026). `to_canonical` здесь
+`core.health.kb_schema.to_canonical` (унификация 01.06.2026). Единица каждого показателя
+с бланка едет рядом, в `<ключ>_unit`: без неё глюкоза 90 мг/дл читалась как 90 ммоль/л,
+если на бланке нет гемоглобина (признак US-панели ставится по нему). `to_canonical` здесь
 работает только гейтом: если ни один ключ не распознан как биомаркер (УЗИ с
 размерами органов, заключение врача) — строку в `blood_tests` не пишем вовсе.
 
@@ -26,7 +28,14 @@ from datetime import date
 from typing import Any, Optional
 
 from core.health.doc_normalize import kind_of
-from core.health.kb_schema import UNIT_SYSTEM_KEY, looks_like_us_units, mark_gdl_units, to_canonical
+from core.health.kb_schema import (
+    UNIT_FIELD_SUFFIX,
+    UNIT_SYSTEM_KEY,
+    looks_like_us_units,
+    mark_gdl_units,
+    parse_concentration_unit,
+    to_canonical,
+)
 
 # test_type — VARCHAR(100) (database/models.py::BloodTest).
 _TEST_TYPE_MAX = 100
@@ -56,7 +65,7 @@ def _coerce_number(raw: Any) -> tuple[Optional[float], Optional[str]]:
     """Значение → float. Возвращает (число, причина отказа).
 
     Экстрактор просят возвращать числа, но на практике приходит и «165 г/л».
-    Единицу отбрасываем (каноническая единица задаётся реестром маркеров), а вот
+    Единицу здесь отбрасываем (её забирает `_value_units`), а вот
     значение со вторым числом («120/80» — давление, «1.5 x10^9») отвергаем: молча
     взять первое число значило бы придумать данные.
     """
@@ -88,6 +97,23 @@ def _coerce_values(values: dict) -> tuple[dict[str, float], list[str]]:
             continue
         coerced[str(key)] = number
     return coerced, warnings
+
+
+def _value_units(coerced: dict[str, float], raw_values: dict, units: Any) -> dict[str, str]:
+    """{<ключ>_unit: единица} для принятых значений: из `units` бланка, иначе из хвоста «90 мг/дл»."""
+    units = units if isinstance(units, dict) else {}
+    out: dict[str, str] = {}
+    for key, raw in raw_values.items():
+        key = str(key)
+        if key not in coerced:
+            continue
+        unit = units.get(key)
+        if not (isinstance(unit, str) and unit.strip()) and isinstance(raw, str):
+            tail = _LEADING_NUMBER_RE.sub("", raw.strip(), count=1).strip()
+            unit = tail if tail == "%" or parse_concentration_unit(tail) else None
+        if isinstance(unit, str) and unit.strip():
+            out[key + UNIT_FIELD_SUFFIX] = unit.strip()
+    return out
 
 
 def _parse_date(raw: Any) -> Optional[str]:
@@ -134,11 +160,13 @@ def build_blood_test_row(extracted: dict, *, stored_name: str, user_id: int) -> 
     if not kind_of(extracted).writes_blood_tests:
         return DocBloodTestResult(None, "not_lab")
 
-    coerced, warnings = _coerce_values((extracted or {}).get("values") or {})
+    raw_values = (extracted or {}).get("values") or {}
+    coerced, warnings = _coerce_values(raw_values)
     if not coerced:
         return DocBloodTestResult(None, "no_values", tuple(warnings))
 
-    canon, canon_warnings = to_canonical(coerced)
+    with_units: dict[str, Any] = {**coerced, **_value_units(coerced, raw_values, extracted.get("units"))}
+    canon, canon_warnings = to_canonical(with_units)
     warnings.extend(canon_warnings)
     if not canon:
         # Числа есть, но это не лабораторная панель (УЗИ, заключение) — не наш стол.
@@ -148,7 +176,7 @@ def build_blood_test_row(extracted: dict, *, stored_name: str, user_id: int) -> 
     if test_date is None:
         return DocBloodTestResult(None, "no_date", tuple(warnings), len(canon))
 
-    values: dict[str, Any] = dict(coerced)
+    values = with_units
     if looks_like_us_units(values):
         # US-панель (g/dL·mg/dL): признак доедет до to_canonical на чтении (#95, #295).
         values[UNIT_SYSTEM_KEY] = "US"
@@ -275,6 +303,7 @@ def build_blood_test_rows(extracted: dict, *, stored_name: str, user_id: int) ->
     reasons: list[str] = []
     markers = 0
     foreign = _foreign_unit_keys(extracted, series)
+    shared_units = extracted.get("units") if isinstance(extracted.get("units"), dict) else {}
     for i, entry in enumerate(series):
         values = dict(entry.get("values") or {}) if isinstance(entry.get("values"), dict) else {}
         for key in foreign.get(i, ()):
@@ -286,6 +315,7 @@ def build_blood_test_rows(extracted: dict, *, stored_name: str, user_id: int) ->
                 "date": entry.get("date"),
                 "laboratory": entry.get("laboratory") or extracted.get("laboratory"),
                 "values": values,
+                "units": {**shared_units, **(entry.get("units") if isinstance(entry.get("units"), dict) else {})},
             },
             stored_name=stored_name,
             user_id=user_id,
