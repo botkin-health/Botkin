@@ -433,7 +433,6 @@ async def main():
         BotCommand(command="day", description="Итоги дня"),
         BotCommand(command="week", description="Анализ недели"),
         BotCommand(command="vitamins", description="Чек-лист витаминов"),
-        BotCommand(command="doc", description="Загрузить анализ или заключение врача"),
         BotCommand(command="my_docs", description="Мои документы (полисы, справки и т.п.)"),
         BotCommand(command="share", description="Поделиться дашбордом здоровья"),
         BotCommand(command="profile", description="Настроить профиль (рост, возраст, цель)"),

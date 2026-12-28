@@ -750,12 +750,11 @@ async def test_different_users_same_pdf_both_call_agent(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_album_of_two_medical_pdfs_asks_to_send_one_by_one(tmp_path):
+async def test_album_of_two_medical_pdfs_goes_to_queue(tmp_path):
     """Issue #441 п.3: альбом из ДВУХ PDF, оба похожи на анализ — раньше цикл
     обрабатывал их независимо, заводя run_doc_pipeline на каждый и затирая
-    pending одного pending'ом другого в общем FSM-state юзера. Теперь — как в
-    process_photos_list/doc_received: просим прислать по одному, НЕ запуская
-    run_doc_pipeline ни для одного из файлов."""
+    pending одного pending'ом другого в общем FSM-state юзера. Теперь весь альбом
+    уходит в общую очередь, как в /doc, и команда не нужна."""
     from handlers.photo import handle_document_image
 
     lab_text = (
@@ -787,20 +786,45 @@ async def test_album_of_two_medical_pdfs_asks_to_send_one_by_one(tmp_path):
     async def fake_download(msg):
         return pdf_path1 if msg is msg1 else pdf_path2
 
-    mock_run_pipeline = AsyncMock()
     fsm_state = AsyncMock()
 
     with (
         patch("handlers.photo._download_pdf", side_effect=fake_download),
         patch("handlers.photo._extract_pdf_text", return_value=lab_text),
-        patch("handlers.doc_upload.run_doc_pipeline", mock_run_pipeline),
+        patch("handlers.doc_upload.doc_received", new=AsyncMock()) as received,
     ):
         await handle_document_image(msg1, album=[msg1, msg2], state=fsm_state)
 
-    assert not mock_run_pipeline.called, "run_doc_pipeline не должен запускаться по файлам альбома"
-    msg1.answer.assert_called_once()
-    reply_text = msg1.answer.call_args[0][0]
-    assert "по одному" in reply_text.lower()
+    received.assert_awaited_once_with(msg1, fsm_state, album=[msg1, msg2], auto=True)
+    msg1.answer.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_photo_pages_without_command_are_all_queued(tmp_path, monkeypatch):
+    """Несколько страниц просто в чат: первая разбирается, остальные ждут, ни одна не теряется."""
+    from aiogram.fsm.context import FSMContext
+    from aiogram.fsm.storage.base import StorageKey
+    from aiogram.fsm.storage.memory import MemoryStorage
+
+    from handlers import doc_upload
+
+    monkeypatch.setattr(doc_upload, "_UPLOADS_DIR", tmp_path / "uploads")
+    pages = []
+    for i in range(3):
+        page = tmp_path / f"p{i}.jpg"
+        page.write_bytes(b"page%d" % i)
+        pages.append(str(page))
+    state = FSMContext(MemoryStorage(), StorageKey(bot_id=1, chat_id=895811, user_id=895811))
+    message = AsyncMock()
+    message.from_user = MagicMock(id=895811)
+
+    with patch.object(doc_upload, "run_doc_pipeline", new=AsyncMock()) as run:
+        assert await doc_upload.queue_photo_pages(message, state, pages, question="что не так?")
+
+    call = run.await_args.kwargs
+    assert (call["content"], call["progress"], call["auto"]) == (b"page0", (1, 3), True)
+    assert call["question"] == "что не так?"
+    assert len((await state.get_data())["queue"]) == 2
 
 
 # ── issue #439 (gap fix): фото анализа БЕЗ подписи и БЕЗ /doc ───────────────
@@ -1355,3 +1379,14 @@ def test_user_content_with_images_builds_blocks(tmp_path):
     assert content[0]["type"] == "image" and content[0]["source"]["media_type"] == "image/jpeg"
     assert content[-1] == {"type": "text", "text": "что со мной?"}
     assert _user_content_with_images("текст", None) == "текст"
+
+
+@pytest.mark.asyncio
+async def test_zip_without_command_goes_to_document_queue():
+    from handlers.photo import handle_document_image
+
+    message, state = AsyncMock(), AsyncMock()
+    message.document = MagicMock(mime_type="application/zip", file_name="Анализы.ZIP")
+    with patch("handlers.doc_upload.doc_received", new=AsyncMock()) as received:
+        await handle_document_image(message, album=None, state=state)
+    received.assert_awaited_once_with(message, state, album=[message], auto=True)

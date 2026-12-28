@@ -56,7 +56,8 @@ async def test_example_then_quit_then_resume(newcomer, clock, monkeypatch):
     assert "3 из 7" in await newcomer.taps("Продолжить")
     for answer in ("42", "172", "70", "🚶 1–3"):
         await newcomer.sends(answer)
-    assert "ккал в день" in await newcomer.sends("Нет")
+    assert "С чего начнём?" in await newcomer.sends("Нет")
+    assert "ккал в день" in newcomer._messages()[-2]["text"]
     assert [e["event"] for e in newcomer.rows("funnel_events")] == [
         "onboarding_started",
         "example_shown",
@@ -79,3 +80,55 @@ async def test_stop_button(newcomer, clock, monkeypatch):
     assert _remind(newcomer, monkeypatch) == 1
     assert "больше не напомню" in await newcomer.taps("Не напоминать")
     assert "Привет" in await newcomer.sends("/start")
+
+
+@pytest.mark.parametrize("goal", ["🔻 Похудеть", "⚖ Удержать вес", "💪 Набрать мышцы", "🛡 Здоровье и долголетие"])
+@pytest.mark.parametrize("weight", ["70", "Напишу позже"])
+async def test_whole_quiz_answers_every_step(newcomer, goal, weight):
+    """Любая цель, вес указан или отложен: на каждый ответ приходит следующий вопрос."""
+    await newcomer.sends("/start")
+    assert "1 из 7" in await newcomer.taps("Начать")
+    answers = [goal, "Мужской", "45", "172", weight, "🏃 4–5"]
+    for number, words in enumerate(answers, 2):
+        assert f"{number} из 7" in await newcomer.sends(words)
+    assert "С чего начнём?" in await newcomer.sends("Раньше да")
+    await newcomer.taps("💬 Спросить ИИ")
+    assert len(newcomer.card()["reply_markup"]["inline_keyboard"]) == 3
+
+
+async def test_choice_after_quiz(newcomer, monkeypatch):
+    """Анкета → «Спросить ИИ» → готовый вопрос → ответ; «Записать еду» тоже под рукой."""
+    import core.agent_chat
+
+    asked = []
+
+    def answer(user_id, question, *args, **kwargs):
+        words, hint = question.split("\n\n[Система]")
+        assert "до 500 знаков" in hint
+        asked.append((user_id, words))
+        return "Около **110 г** в день."
+
+    monkeypatch.setattr(core.agent_chat, "ask_agent", answer)
+    await newcomer.sends("/start")
+    await newcomer.taps("Начать")
+    for words in ("🔻 Похудеть", "Женский", "45", "172", "70", "🚶 1–3", "Нет"):
+        await newcomer.sends(words)
+    choice = newcomer.card()
+
+    await newcomer.taps("💬 Спросить ИИ")
+    questions = newcomer.card()
+    reply = await newcomer.taps("Сколько мне нужно белка?")
+    assert "Сколько мне нужно белка?" in reply and "<b>110 г</b>" in reply
+    await newcomer.taps("Какие анализы сдать в 45?", questions)
+    assert [q for _, q in asked] == ["Сколько мне нужно белка?", "Какие анализы сдать в 45?"]
+    assert {u for u, _ in asked} == {newcomer.uid}
+
+    assert "Сохранить" in await newcomer.taps("🍽 Записать еду")  # кнопка под ответом ИИ
+    assert "Выбери вопрос" in await newcomer.taps("💬 Спросить ИИ", choice)
+    assert [e["event"] for e in newcomer.rows("funnel_events")][-5:] == [
+        "next_ask_chosen",
+        "next_question_chosen",
+        "next_question_chosen",
+        "next_food_chosen",
+        "next_ask_chosen",
+    ]

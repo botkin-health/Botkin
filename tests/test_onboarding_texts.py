@@ -84,7 +84,7 @@ def test_norm_line():
 @patch("handlers.onboarding.log_event")
 @patch("handlers.onboarding.send_message", new_callable=AsyncMock)
 async def test_full_walk_with_new_buttons(mock_send, _le):
-    """Все семь ответов новыми кнопками → done, по одному сообщению на шаг."""
+    """Все семь ответов новыми кнопками → done: по сообщению на шаг, в конце норма и выбор."""
     db = MagicMock()
     user = MagicMock(
         telegram_id=1, onboarding_step="goal", onboarding_data={}, health_token=None, share_token=None, height_cm=None
@@ -94,4 +94,5 @@ async def test_full_walk_with_new_buttons(mock_send, _le):
     assert user.onboarding_step == "done"
     assert user.sex == "female" and user.smoking_status == "former"
     assert user.onboarding_data["first_food_pending"] is True
-    assert mock_send.await_count == 7
+    assert mock_send.await_count == 8
+    assert mock_send.call_args.kwargs["reply_markup"] == ob.KB_NEXT

@@ -18,52 +18,12 @@ for p in [str(PROJECT_ROOT), str(BOT_ROOT)]:
         sys.path.insert(0, p)
 
 
-@pytest.mark.asyncio
-@patch("handlers.onboarding.send_message", new_callable=AsyncMock)
-async def test_finish_onboarding_explains_confirm_step(mock_send):
-    """Финальное сообщение должно упоминать карточку с КБЖУ и кнопку «Сохранить»."""
-    from handlers.onboarding import _finish_onboarding
+def test_food_button_explains_confirm_step():
+    """Кнопка «Записать еду» после анкеты: что прислать, какая придёт карточка и что её надо сохранить."""
+    from handlers.onboarding import FOOD_TEXT
 
-    db = MagicMock()
-    user = MagicMock(
-        telegram_id=999888,
-        onboarding_data={"persona": None},
-        sex="female",
-        height_cm=170,
-        health_token=None,
-        share_token=None,
-    )
-
-    await _finish_onboarding(user, db, chat_id=999888)
-
-    mock_send.assert_awaited_once()
-    call_args = mock_send.call_args
-    sent_text = call_args[0][1] if len(call_args[0]) > 1 else call_args.kwargs.get("text")
-
-    assert "Сохранить" in sent_text
-    assert "карточк" in sent_text.lower() or "распознан" in sent_text.lower()
-
-
-@pytest.mark.asyncio
-@patch("handlers.onboarding.send_message", new_callable=AsyncMock)
-async def test_finish_onboarding_keeps_call_to_action(mock_send):
-    """Не должны потерять исходный призыв «напиши или сфоткай, что ел» при правке."""
-    from handlers.onboarding import _finish_onboarding
-
-    db = MagicMock()
-    user = MagicMock(
-        telegram_id=999889,
-        onboarding_data={"persona": None},
-        sex="female",
-        height_cm=170,
-        health_token=None,
-        share_token=None,
-    )
-
-    await _finish_onboarding(user, db, chat_id=999889)
-
-    sent_text = mock_send.call_args[0][1]
-    assert "сфоткай" in sent_text.lower()
+    assert "Сохранить" in FOOD_TEXT and "карточка" in FOOD_TEXT
+    assert "сфоткай" in FOOD_TEXT.lower()
 
 
 @pytest.mark.asyncio
@@ -89,7 +49,7 @@ async def test_finish_onboarding_does_not_require_doc_command(mock_send):
 
     await _finish_onboarding(user, db, chat_id=999890)
 
-    sent_text = mock_send.call_args[0][1]
+    sent_text = " ".join(c.args[1] for c in mock_send.await_args_list)
     assert "/doc" not in sent_text
     assert "анализ" not in sent_text.lower()
 

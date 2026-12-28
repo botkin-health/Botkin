@@ -58,7 +58,7 @@
 6. Запускает единый FastAPI app из `webhook/apple_health.py` (`start_webhook_server()`).
 7. Устанавливает Bot Commands в Telegram menu и Menu Button (WebApp кнопка «Дневник»).
 
-**Команды бота, видимые пользователю:** `/start /day /week /vitamins /doc /share /profile /connect_mcp /agent_reset /feedback /help`. Другие (`/setup`, `/cache_stats`, `/burn`, `/connect_cgm`, `/status`, `/targets`, `/block /unblock /users` (админ), `/whoop`, `/meal_reminders`, `/report`, `/doctor_report`, `/health_token`) есть в коде, но не в menu — служебные/нишевые.
+**Команды бота, видимые пользователю:** `/start /day /week /vitamins /my_docs /share /profile /connect_mcp /agent_reset /feedback /help`. Другие (`/setup`, `/cache_stats`, `/burn`, `/connect_cgm`, `/status`, `/targets`, `/block /unblock /users` (админ), `/whoop`, `/meal_reminders`, `/report`, `/doctor_report`, `/health_token`) есть в коде, но не в menu — служебные/нишевые.
 
 ⚠️ **Регистрация открытая** (не whitelist из 3 семейных ID, как было раньше) — доступ регулирует `users.is_active` через `AuthMiddleware`, роль — `users.cohort` (`owner`/`family`/`early_user`/`external`).
 
@@ -82,7 +82,7 @@
 | `feedback.py` | `/feedback` — инбокс обратной связи (#188) |
 | `food_audit.py` | `/food_audit` — аудит пищевого пайплайна |
 | `persona_cmd.py` | `/persona` — управление персоной BotkinClaw |
-| `onboarding_buttons.py` | Кнопки вокруг анкеты: «Начать», «Показать пример», «Продолжить», «Не напоминать». Напоминание бросившим шлёт `send_reminders.py`, правила — `core/reminders/onboarding_nudge.py` |
+| `onboarding_buttons.py` | Кнопки вокруг анкеты: «Начать», «Показать пример», «Продолжить», «Не напоминать», а после неё «Записать еду», «Спросить ИИ» и готовые вопросы. Напоминание бросившим шлёт `send_reminders.py`, правила — `core/reminders/onboarding_nudge.py` |
 | `plan_close.py` | Кнопки вечернего вопроса «план доеден целиком?» (режим план→факт, #407) |
 | `apple_health_connect.py` | Онбординг подключения Apple Health / Health Auto Export |
 | `setup.py` | `/setup` — профиль (рост/возраст/цель/BMR) |

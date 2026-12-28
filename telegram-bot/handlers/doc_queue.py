@@ -100,7 +100,7 @@ def queue_lock(user_id: int) -> asyncio.Lock:
     return lock
 
 
-def _make_item(content: bytes, ext: str, is_pdf: bool, label: str) -> dict[str, Any]:
+def make_item(content: bytes, ext: str, is_pdf: bool, label: str) -> dict[str, Any]:
     """Плоский dict — совместим с тем, как doc_upload.py хранит `pending` в
     FSM (простые сериализуемые словари, без кастомных классов)."""
     return {"content": content, "ext": ext, "is_pdf": is_pdf, "label": label}
@@ -206,7 +206,7 @@ async def gather_source_files(user_id: int, sources: list[Message]) -> GatherRes
                     if skip_reason:
                         result.skip_counts[skip_reason] += 1
                         continue
-                    result.items.append(_make_item(extracted.content, extracted.ext, extracted.is_pdf, extracted.name))
+                    result.items.append(make_item(extracted.content, extracted.ext, extracted.is_pdf, extracted.name))
                 continue
 
             skip_reason = _check_and_register(content)
@@ -214,7 +214,7 @@ async def gather_source_files(user_id: int, sources: list[Message]) -> GatherRes
                 result.skip_counts[skip_reason] += 1
                 continue
             ext = ".pdf" if is_pdf else (Path(fname).suffix or ".jpg")
-            result.items.append(_make_item(content, ext, is_pdf, fname or "документ"))
+            result.items.append(make_item(content, ext, is_pdf, fname or "документ"))
 
         elif msg.photo:
             file_id = msg.photo[-1].file_id
@@ -226,7 +226,7 @@ async def gather_source_files(user_id: int, sources: list[Message]) -> GatherRes
             if skip_reason:
                 result.skip_counts[skip_reason] += 1
                 continue
-            result.items.append(_make_item(content, ".jpg", False, "фото"))
+            result.items.append(make_item(content, ".jpg", False, "фото"))
 
     return result
 

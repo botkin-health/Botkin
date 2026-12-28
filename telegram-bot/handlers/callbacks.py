@@ -30,7 +30,7 @@ class DayCheckCallback(CallbackData, prefix="daychk"):
 class OnboardingCallback(CallbackData, prefix="onb"):
     """Кнопки вокруг анкеты: приветствие, пример и напоминание бросившим."""
 
-    action: str  # "start" | "example" | "resume" | "stop"
+    action: str  # "start" | "example" | "resume" | "stop" | "food" | "ask" | "q0".."q2"
 
 
 class PlanCloseCallback(CallbackData, prefix="plan"):
