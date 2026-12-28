@@ -27,6 +27,12 @@ class DayCheckCallback(CallbackData, prefix="daychk"):
     date: str  # YYYY-MM-DD
 
 
+class OnboardingCallback(CallbackData, prefix="onb"):
+    """Кнопки вокруг анкеты: приветствие, пример и напоминание бросившим."""
+
+    action: str  # "start" | "example" | "resume" | "stop"
+
+
 class PlanCloseCallback(CallbackData, prefix="plan"):
     """Кнопки вечернего вопроса «план на сегодня доеден целиком?» (#407)."""
 

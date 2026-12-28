@@ -1,5 +1,7 @@
 """Onboarding wizard — 7-question health profile setup.
 
+До первого вопроса — приветствие с кнопками «Начать» и «Показать пример» (handle_button).
+
 State machine stored in users.onboarding_step + users.onboarding_data (jsonb).
 Steps: goal → sex → age → height → weight → activity → smoking → done.
 Сразу после последнего вопроса — одно сообщение: норма калорий и просьба прислать еду.
@@ -23,13 +25,14 @@ import logging
 import re
 import secrets
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional
 
 import httpx
 
 from bot_token import resolve_bot_token
 from core.health.quiz_tdee import mifflin_bmr
+from core.reminders.onboarding_nudge import LAST_ANSWER_KEY
 from database import SessionLocal
 from database.models import User, UserSettings, Weight, log_event
 
@@ -148,6 +151,29 @@ QUESTION_KEYBOARDS = {
 }
 
 
+KB_WELCOME = {
+    "inline_keyboard": [
+        [
+            {"text": "Начать", "callback_data": "onb:start"},
+            {"text": "Показать пример", "callback_data": "onb:example"},
+        ]
+    ]
+}
+KB_START = {"inline_keyboard": [[{"text": "Начать", "callback_data": "onb:start"}]]}
+
+# Карточка-образец — одна и та же в примере до анкеты и в сообщении после неё.
+SAMPLE_CARD = "<i>Омлет, тост, кофе · около 350 ккал\nБелки 18 г · жиры 22 г · углеводы 20 г</i>"
+# Готовый текст: без вызова ИИ и без записи в дневник.
+EXAMPLE_TEXT = (
+    "<b>Пример.</b> Завтрак вымышленный, в дневник он не записан.\n\n"
+    "Человек прислал фото тарелки. В ответ пришла карточка:\n"
+    f"{SAMPLE_CARD}\n\n"
+    "Потом спросил: «Чего не хватает в этом завтраке?»\n"
+    "<i>Клетчатки: в омлете её нет, в тосте мало. Добавь овощи или ягоды, а тост возьми цельнозерновой.</i>\n\n"
+    "С твоей едой будет так же. Сначала семь коротких вопросов."
+)
+
+
 async def _ask(chat_id: int, step: str) -> None:
     await send_message(chat_id, QUESTIONS[step], reply_markup=QUESTION_KEYBOARDS.get(step))
 
@@ -225,10 +251,53 @@ async def process_onboarding_message(payload: dict) -> None:
             db.commit()
             log_event(db, user_id=from_id, event="onboarding_started", track=track, source=source or None)
             db.commit()
-            await _send_greeting_and_first_question(chat_id, user)
+            await _send_greeting(chat_id, user)
             return
 
+        # Повторный /start посреди анкеты — не ответ на вопрос: показываем, где остановились.
+        if text.split(maxsplit=1)[:1] == ["/start"]:
+            if user.onboarding_step == "goal":
+                await _send_greeting(chat_id, user)
+            else:
+                await _run_step(user, "", chat_id, db, prompt_only=True)
+            return
+
+        # От этого времени отсчитываются сутки до напоминания (core/reminders/onboarding_nudge.py).
+        user.onboarding_data = {
+            **(user.onboarding_data or {}),
+            LAST_ANSWER_KEY: datetime.now(timezone.utc).isoformat(),
+        }
+        db.commit()
         await _run_step(user, text, chat_id, db)
+    finally:
+        db.close()
+
+
+async def handle_button(user_id: int, chat_id: int, action: str) -> None:
+    """Кнопки «Начать», «Показать пример», «Продолжить», «Не напоминать»."""
+    event = {
+        "start": "questions_started",
+        "example": "example_shown",
+        "resume": "onboarding_resumed",
+        "stop": "nudge_declined",
+    }[action]
+    db = SessionLocal()
+    try:
+        user = db.query(User).filter_by(telegram_id=user_id).first()
+        if not user:
+            await send_message(chat_id, "Напиши /start, и начнём.")
+            return
+        if action != "stop" and user.onboarding_step == "done":
+            db.rollback()
+            await send_message(chat_id, "Анкета уже заполнена. Пришли фото еды или задай вопрос.")
+            return
+        data = user.onboarding_data or {}
+        log_event(db, user_id=user_id, event=event, track=data.get("track"), source=data.get("source") or None)
+        db.commit()
+        if action == "example":
+            await send_message(chat_id, EXAMPLE_TEXT, reply_markup=KB_START)
+        elif action != "stop":
+            await _run_step(user, "", chat_id, db, prompt_only=True)
     finally:
         db.close()
 
@@ -339,16 +408,15 @@ async def _show_artifact(user, data: dict, chat_id: int, db) -> None:
     await _finish_onboarding(user, db, chat_id)
 
 
-async def _send_greeting_and_first_question(chat_id: int, user: "User") -> None:
+async def _send_greeting(chat_id: int, user: "User") -> None:
     hello = f"Привет, {html.escape(user.first_name)}!" if user.first_name else "Привет!"
     await send_message(
         chat_id,
         f"{hello} Я Botkin. Пришли мне фото тарелки, и я посчитаю калории и белок. "
         "Ещё можно спросить меня о здоровье, обычными словами.\n\n"
         "Сначала семь коротких вопросов, это около минуты. По ним я посчитаю твою норму на день, "
-        "и сразу попробуем на твоей еде.\n\n"
-        f"{QUESTIONS['goal']}",
-        reply_markup=KB_GOAL,
+        "и сразу попробуем на твоей еде.",
+        reply_markup=KB_WELCOME,
     )
 
 
@@ -474,11 +542,9 @@ async def _run_step(user: User, text: str, chat_id: int, db, prompt_only: bool =
         if w is not None:
             # Save as a Weight measurement point
             try:
-                from datetime import timezone as _tz
-
                 weight_entry = Weight(
                     user_id=user.telegram_id,
-                    measured_at=datetime.now(_tz.utc),
+                    measured_at=datetime.now(timezone.utc),
                     weight=w,
                     source="onboarding",
                 )
@@ -606,8 +672,7 @@ async def _finish_onboarding(user, db, chat_id: int) -> None:
         "Теперь сфоткай, что ешь сейчас, или напиши, что было в последний раз. "
         "Например: «омлет из двух яиц, тост с маслом, кофе с молоком».\n\n"
         "В ответ придёт карточка:\n"
-        "<i>Омлет, тост, кофе · около 350 ккал\n"
-        "Белки 18 г · жиры 22 г · углеводы 20 г</i>\n\n"
+        f"{SAMPLE_CARD}\n\n"
         "Проверь её и нажми «✅ Сохранить», иначе запись пропадёт.",
         reply_markup={"remove_keyboard": True},
     )

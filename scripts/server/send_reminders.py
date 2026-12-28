@@ -49,7 +49,7 @@ from core.reminders.meal_reminders import (  # noqa: E402
     normalize_times,
     parse_hhmm,
 )
-from core.reminders import day_check  # noqa: E402
+from core.reminders import day_check, onboarding_nudge  # noqa: E402
 from core.reminders.plan_close import (  # noqa: E402
     PLAN_CLOSE_KEY,
     build_keyboard,
@@ -256,6 +256,65 @@ def dispatch_day_check(db, token: str, dry: bool = False, now_fn=None) -> int:
     return sent
 
 
+def dispatch_onboarding_nudge(db, token: str, dry: bool = False, now_fn=None) -> int:
+    """Одно напоминание тем, кто бросил анкету сутки назад.
+
+    Отметку ставим ДО отправки: если Telegram не принял сообщение, человек его не
+    получит, зато никто не получит два.
+    """
+    from core.infra.tz import get_user_tz  # lazy: патчится в тестах поверх модуля
+    from database.models import User, log_event
+
+    if now_fn is None:
+
+        def now_fn(tz):
+            return datetime.now(tz)
+
+    # health_token появляется в конце анкеты: с ним человек уже прошёл её раньше
+    # и сейчас дозаполняет поля через /setup.
+    candidate_uids = [
+        row[0]
+        for row in db.query(User.telegram_id)
+        .filter(
+            User.onboarding_step.in_(onboarding_nudge.STEPS),
+            User.is_active.is_(True),
+            User.health_token.is_(None),
+        )
+        .all()
+    ]
+    sent = 0
+    for uid in candidate_uids:
+        try:
+            now_local = now_fn(get_user_tz(uid))
+            # Перечитываем под блокировкой: человек мог ответить, пока шла рассылка.
+            user = db.query(User).filter(User.telegram_id == uid).with_for_update().populate_existing().one()
+            data = dict(user.onboarding_data or {})
+            step = user.onboarding_step
+            if not onboarding_nudge.should_nudge(now_local, step, user.registered_at, data):
+                db.rollback()
+                continue
+            text = onboarding_nudge.build_text(user.first_name, step)
+            if dry:
+                db.rollback()
+            else:
+                user.onboarding_data = {**data, onboarding_nudge.SENT_KEY: now_local.isoformat()}
+                log_event(
+                    db,
+                    user_id=uid,
+                    event="nudge_sent",
+                    track=data.get("track"),
+                    source=data.get("source") or None,
+                    meta={"step": step},
+                )
+                db.commit()
+            if _send(token, uid, text, dry, reply_markup=onboarding_nudge.build_keyboard()):
+                sent += 1
+        except Exception:  # noqa: BLE001 — один пользователь не должен срывать рассылку остальным
+            logger.exception("onboarding_nudge: ошибка для user_id=%s, пропускаю", uid)
+            db.rollback()
+    return sent
+
+
 def run(dry: bool = False) -> int:
     token = os.environ.get("TELEGRAM_BOT_TOKEN")
     if not token and not dry:
@@ -334,6 +393,9 @@ def run(dry: bool = False) -> int:
 
         # --- Утренний вопрос «вчера внёс всё?» (ADR-0015) — тоже для всех. ---
         sent_total += dispatch_day_check(db, token, dry)
+
+        # --- Одно напоминание бросившим анкету. ---
+        sent_total += dispatch_onboarding_nudge(db, token, dry)
     finally:
         db.close()
 

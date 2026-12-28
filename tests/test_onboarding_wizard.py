@@ -37,7 +37,7 @@ async def test_new_user_starts_at_goal_quiz(MockSession, mock_send, _le):
     created = db.add.call_args.args[0]
     assert created.onboarding_step == "goal"
     txt = mock_send.call_args.args[1].lower()
-    assert "привет" in txt and "1 из 7" in txt  # приветствие + первый вопрос
+    assert "привет" in txt and "1 из 7" not in txt  # первый вопрос — после кнопки «Начать»
 
 
 @pytest.mark.asyncio

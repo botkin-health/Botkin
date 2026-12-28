@@ -293,6 +293,16 @@ def register_handlers(dp: Dispatcher):
         logger.error(f"❌ Ошибка регистрации обработчика plan-close: {e}")
 
     try:
+        from handlers.onboarding_buttons import router as onboarding_buttons_router
+
+        dp.include_router(onboarding_buttons_router)
+        handlers_count += len(onboarding_buttons_router.observers)
+        registered_modules.append("onboarding-buttons")
+    except Exception as e:
+        errors.append(f"Обработчик onboarding-buttons: {e}")
+        logger.error(f"❌ Ошибка регистрации обработчика onboarding-buttons: {e}")
+
+    try:
         from handlers.day_check import router as day_check_router
 
         dp.include_router(day_check_router)
