@@ -114,3 +114,11 @@ def test_user_in_onboarding_continues_wizard(MockSession, mock_onboarding):
     assert r.status_code == 200
     assert r.json()["action"] == "onboarding_continue"
     mock_onboarding.assert_awaited_once()
+
+
+@patch("webhook.telegram_router._load_user_flags", side_effect=RuntimeError("БД недоступна"))
+def test_db_failure_asks_telegram_to_retry(_flags):
+    """Профиль не прочитан — ничего ещё не обработано, поэтому 5xx: Telegram пришлёт сообщение снова."""
+    failing = TestClient(app, headers=dict(client.headers), raise_server_exceptions=False)
+    r = failing.post("/telegram/webhook", json=_tg_payload(from_id=111111111, text="гречка"))
+    assert r.status_code == 500

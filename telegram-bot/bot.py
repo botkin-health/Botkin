@@ -494,6 +494,9 @@ async def main():
             logger.info("🌐 Запуск webhook-сервера на порту 8081...")
             tasks.append(start_webhook_server())
         if use_polling:
+            from middlewares.polling_onboarding import PollingOnboardingMiddleware
+
+            dp.update.outer_middleware(PollingOnboardingMiddleware())
             logger.info("📡 Запуск polling...")
             tasks.append(dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types()))
         await asyncio.gather(*tasks)

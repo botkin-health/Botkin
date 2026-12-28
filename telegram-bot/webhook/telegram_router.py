@@ -169,29 +169,15 @@ async def telegram_webhook(
     user_exists, onboarding_done = _load_user_flags(from_id, msg.get("from", {}) or {})
 
     try:
+        action = await route_to_wizard(payload, msg, user_exists, onboarding_done)
+        if action:
+            return {"status": "ok", "action": action}
+
         # Photo or voice — forward to legacy aiogram dispatcher
         if "photo" in msg or "voice" in msg:
             logger.info("Media message received — forwarding to legacy bot")
             await _feed_legacy_for_message(payload, msg)
             return {"status": "ok", "action": "legacy_media"}
-
-        # New user — start onboarding wizard
-        if not user_exists:
-            await handle_onboarding(payload)
-            return {"status": "ok", "action": "onboarding"}
-
-        # User exists but onboarding not complete — continue wizard
-        if not onboarding_done:
-            await handle_onboarding(payload)
-            return {"status": "ok", "action": "onboarding_continue"}
-
-        # /setup command — resume wizard for missing fields (post-onboarding top-up)
-        text = (msg.get("text") or "").strip().lower()
-        if text == "/setup" or text.startswith("/setup "):
-            from handlers.onboarding import handle_setup_command
-
-            await handle_setup_command(payload)
-            return {"status": "ok", "action": "setup"}
 
         # All other text — legacy aiogram dispatcher (BotkinClaw lives there)
         await _feed_legacy_for_message(payload, msg)
@@ -201,6 +187,33 @@ async def telegram_webhook(
         # Ошибку логируем, Telegram отвечаем 200.
         logger.exception("telegram_webhook: обработчик упал, update не будет повторён (from_id=%s)", from_id)
         return {"status": "error_logged"}
+
+
+async def route_to_wizard(payload: dict, msg: dict, user_exists: bool, onboarding_done: bool) -> str | None:
+    """Отдать сообщение анкете, если оно для неё. None — сообщение для обычных обработчиков.
+
+    Общая развилка для webhook и polling (middlewares/polling_onboarding.py).
+    """
+    # Фото и голос разбираем и без анкеты
+    if "photo" in msg or "voice" in msg:
+        return None
+
+    if not user_exists:
+        await handle_onboarding(payload)
+        return "onboarding"
+
+    if not onboarding_done:
+        await handle_onboarding(payload)
+        return "onboarding_continue"
+
+    # /setup — дозаполнить профиль после анкеты
+    text = (msg.get("text") or "").strip().lower()
+    if text == "/setup" or text.startswith("/setup "):
+        from handlers.onboarding import handle_setup_command
+
+        await handle_setup_command(payload)
+        return "setup"
+    return None
 
 
 def _load_user_flags(from_id: int, tg_from: dict) -> tuple[bool, bool]:
