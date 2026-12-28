@@ -56,9 +56,7 @@ class AuthMiddleware(BaseMiddleware):
             return
 
         if not is_active:
-            await event.answer(
-                "🚫 Ваш аккаунт заблокирован.\nЕсли вы считаете, что это ошибка — напишите администратору."
-            )
+            await event.answer("🚫 Твой аккаунт заблокирован.\nЕсли это ошибка, напиши на dr@botkin.health.")
             return
 
         # Pass user info to all handlers

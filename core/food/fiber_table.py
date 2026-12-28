@@ -7,6 +7,7 @@ more specific keys before generic ones.
 Sources: USDA FoodData Central, Roskomstat food tables (typical values).
 """
 
+import re
 from typing import Optional
 
 # Ordered: more specific names first. Dish-level entries come BEFORE
@@ -72,6 +73,13 @@ _FIBER_PER_100G = [
     ("оливь", 1.5),
     ("мимоз", 0.8),
     ("греческ салат", 2.0),
+    ("греческ", 0.0),  # греческий йогурт — не гречка
+    ("лимонад", 0.0),
+    ("сливки", 0.0),
+    ("сливок", 0.0),
+    ("сливочн масл", 0.0),
+    ("сливочн сыр", 0.0),
+    ("нутелл", 3.4),
     ("цезар", 1.2),
     ("сельд под шуб", 2.2),
     # Пицца / паста / лапша — after ingredient matches for шпинат/тыкв etc
@@ -303,7 +311,8 @@ def fiber_per_100g(name: str) -> Optional[float]:
         return None
     n = name.lower()
     for key, val in _FIBER_PER_100G:
-        if key in n:
+        # Короткие корни — только с начала слова: «рис» не должен находиться в «ирисе» и «барбарисе».
+        if re.search(rf"\b{re.escape(key)}", n) if len(key) <= 4 else key in n:
             return val
     return None
 
@@ -375,3 +384,11 @@ def sum_fiber(items: list) -> float:
         except (TypeError, ValueError):
             pass
     return round(total, 1)
+
+
+def meal_fiber(log) -> float:
+    """Клетчатка записи дневника: сохранённая или посчитанная по составу, что больше.
+
+    В старых записях клетчатка в totals часто 0."""
+    items = enrich_items_with_fiber([dict(i) for i in (log.items or []) if isinstance(i, dict)])
+    return max(float((log.totals or {}).get("fiber") or 0), sum_fiber(items))

@@ -171,3 +171,33 @@ async def test_first_week_from_quiz_to_review(newcomer, ai, clock, monkeypatch):
     assert len(asked) == 1
     events = [e["event"] for e in newcomer.rows("funnel_events") if e["event"].startswith("week_")]
     assert events == ["week_offered", "week_accepted", "week_day", "week_day", "week_review_done"]
+
+
+async def test_week_summary_command(newcomer, ai, clock, monkeypatch):
+    """/week: цифры и один шаг после трёх дней с записями."""
+    import core.agent_chat
+
+    asked = []
+
+    def answer(user_id, question, *args, **kwargs):
+        asked.append(question)
+        return "Добавь овощи к обеду **4 раза**."
+
+    monkeypatch.setattr(core.agent_chat, "ask_agent", answer)
+    await newcomer.sends("/start")
+    await newcomer.taps("Начать")
+    for words in ("🔻 Похудеть", "Женский", "45", "172", "70", "🚶 1–3", "Нет"):
+        await newcomer.sends(words)
+    assert "Записей еды нет" in await newcomer.sends("/week")
+    for day, dish in ((9, "Гречка"), (10, "Омлет"), (11, "Творог")):
+        clock(f"2026-11-{day:02} 21:00")
+        ai.answers(dish.lower(), food(dish, 200, 220))
+        await newcomer.sends(dish.lower())
+        await newcomer.taps("✅ Сохранить")
+
+    week = await newcomer.sends("/week")
+    assert "Записано 3 дня из 7" in week and "Калории: 220 при норме" in week
+    assert "Белок: 10 г при цели 126 г" in week  # 70 кг × 1,8
+    assert "<b>4 раза</b>" in week and "Гречка" not in week
+    await newcomer.sends("/week")
+    assert len(asked) == 1  # те же записи — второй раз ИИ не спрашиваем

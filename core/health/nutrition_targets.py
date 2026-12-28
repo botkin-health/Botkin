@@ -29,6 +29,42 @@ def get_user_settings() -> Dict:
     }
 
 
+def reference_weight(db, user: Any, settings: Any = None) -> Optional[float]:
+    """Вес, от которого считаем белок: целевой, иначе последний замер. None — веса не знаем.
+
+    При лишнем весе норма «на килограмм» завышает белок, поэтому без цели берём не больше веса при ИМТ 25.
+    """
+    from database.crud import get_latest_weight
+
+    if user is None:
+        return None
+    target = getattr(settings, "target_weight_kg", None) or user.target_weight_kg
+    if target:
+        return float(target)
+    data = user.onboarding_data if isinstance(user.onboarding_data, dict) else {}
+    latest = get_latest_weight(db, user.telegram_id)
+    weight = (latest.weight if latest else None) or data.get("weight_kg")
+    if not weight:
+        return None
+    height = user.height_cm or data.get("height_cm")
+    return min(float(weight), 25 * (float(height) / 100) ** 2) if height else float(weight)
+
+
+def macro_split(kcal: float, weight_kg: Optional[float]) -> Dict[str, int]:
+    """Белки, жиры и углеводы на день — одна формула для /day, /week, мини-приложения и дашборда.
+
+    Белок 1,8 г на кг, но не больше 35% калорий; жиры 30%; остальное углеводы.
+    Веса не знаем — белок 30% калорий.
+    """
+    protein = min(weight_kg * DEFAULT_PROTEIN_PER_KG, kcal * 0.35 / 4) if weight_kg else kcal * 0.30 / 4
+    fats = kcal * 0.30 / 9
+    return {
+        "protein": round(protein),
+        "fats": round(fats),
+        "carbs": round((kcal - protein * 4 - fats * 9) / 4),
+    }
+
+
 def calculate_targets(
     avg_tdee: Optional[float] = None,
     stats: Optional[Dict] = None,
@@ -94,12 +130,12 @@ def calculate_targets(
         logger.info(
             f"[targets] TDEE из user: telegram_id={getattr(user, 'telegram_id', None)} bmr={bmr_val} active={active_val} → TDEE={estimated_tdee:.0f}"
         )
-    elif stats and (stats.get("total_calories") or stats.get("total", 0) or 0) > 1500:
+    elif stats and (stats.get("total_calories") or stats.get("total", 0) or 0) > 1000:
         estimated_tdee = stats.get("total_calories") or stats.get("total")
         logger.info(
             f"[targets] TDEE из activity stats: total_calories={stats.get('total_calories')} → TDEE={estimated_tdee:.0f}"
         )
-    elif avg_tdee and avg_tdee > 1500:
+    elif avg_tdee and avg_tdee > 1000:
         estimated_tdee = avg_tdee
         logger.info(f"[targets] TDEE из avg_tdee: {avg_tdee:.0f}")
     else:
@@ -174,6 +210,9 @@ def calculate_targets(
     logger.info(
         f"[targets] Итог: TDEE={estimated_tdee:.0f} вес={weight:.1f} цель_ккал={target_calories} белок={protein_g}г"
     )
+
+    if budget and budget.get("macros"):
+        return {"calories": target_calories, **budget["macros"], "avg_tdee": round(estimated_tdee)}
 
     return {
         "calories": target_calories,

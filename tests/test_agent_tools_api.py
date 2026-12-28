@@ -1092,7 +1092,7 @@ def test_dashboard_summary_empty_db(client):
 
 def test_dashboard_summary_with_data(client, db_session):
     """GET /dashboard_summary aggregates data correctly."""
-    today = date.today()
+    today = date.today() - timedelta(days=1)  # незаконченный сегодняшний день в средние не входит
     create_or_update_activity(
         db=db_session,
         user_id=895655,

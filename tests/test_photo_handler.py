@@ -395,7 +395,6 @@ async def test_weight_photo_confirmation_has_confirm_hint(tmp_path):
 @pytest.mark.asyncio
 async def test_vitamins_photo_confirmation_has_confirm_hint(tmp_path):
     """Та же подсказка нужна для карточки добавок (SupplementConfirmationCallback)."""
-    from handlers.meal_preview import CONFIRM_HINT
     from handlers.photo import process_photos_list
     from services.state import state_manager
 
@@ -417,7 +416,7 @@ async def test_vitamins_photo_confirmation_has_confirm_hint(tmp_path):
         await process_photos_list(msg, [photo])
 
     sent_text = processing_msg.edit_text.call_args[0][0]
-    assert CONFIRM_HINT in sent_text
+    assert "Нажми «Записать как приём»" in sent_text
 
 
 @pytest.mark.asyncio
@@ -966,7 +965,7 @@ async def test_photo_without_caption_medication_package_keeps_old_behavior(tmp_p
     processing_msg.edit_text.assert_any_call(
         "📎 Фото получил, но не распознал еду.\n\n"
         "Если это <b>анализы, документ или медданные</b> — "
-        "напиши текстом что хочешь узнать, и я разберу результаты.\n\n"
+        "пришли фото ещё раз и напиши вопрос в подписи к нему.\n\n"
         "Если это <b>еда</b> — пришли фото ещё раз с подписью "
         "(название блюда, компоненты, вес).",
         parse_mode="HTML",
@@ -1038,7 +1037,7 @@ async def test_photo_without_caption_other_type_keeps_old_stock_behavior(tmp_pat
     processing_msg.edit_text.assert_any_call(
         "📎 Фото получил, но не распознал еду.\n\n"
         "Если это <b>анализы, документ или медданные</b> — "
-        "напиши текстом что хочешь узнать, и я разберу результаты.\n\n"
+        "пришли фото ещё раз и напиши вопрос в подписи к нему.\n\n"
         "Если это <b>еда</b> — пришли фото ещё раз с подписью "
         "(название блюда, компоненты, вес).",
         parse_mode="HTML",

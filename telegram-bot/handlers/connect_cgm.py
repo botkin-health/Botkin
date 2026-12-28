@@ -322,7 +322,7 @@ def short_login_error(err: object) -> str:
         return "неверный email или пароль"
     if "476" in low:
         return "Abbott временно блокирует запросы (защита от частых логинов) — попробуй через час"
-    return (text[:180] + "…") if len(text) > 180 else (text or "неизвестная ошибка")
+    return "LibreLinkUp не принял вход, причину он не назвал"
 
 
 def format_patients(patients: list[dict]) -> str:
@@ -416,7 +416,7 @@ def _save_follower(telegram_id: int, region: str, email: str, password: str) -> 
         # Самый вероятный случай — не задан SECRETS_KEY: шифровать нечем, и
         # писать plaintext вместо этого мы осознанно не будем.
         logger.error("connect_cgm: не смог сохранить follower для %s: %s", telegram_id, e)
-        return False, "внутренняя ошибка, посмотри логи"
+        return False, "ошибка на нашей стороне, попробуй позже"
     finally:
         db.close()
 
@@ -530,7 +530,7 @@ async def step_password(message: Message, state: FSMContext) -> None:
     except Exception as e:
         logger.warning("connect_cgm: логин follower[%s] не прошёл: %s", region, type(e).__name__)
         left = register_failed_attempt(message.from_user.id)
-        tail = f"Осталось попыток: {left}." if left else "Попытки на сегодня исчерпаны, вернись через 15 минут."
+        tail = f"Осталось попыток: {left}." if left else "Попытки кончились, вернись через 15 минут."
         await status.edit_text(
             f"❌ Логин не прошёл: {short_login_error(e)}\n\nНичего не сохранил. {tail}\n/connect_cgm — попробовать снова."
         )

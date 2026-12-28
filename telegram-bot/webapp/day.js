@@ -60,7 +60,9 @@
     } catch (e) {
       console.error(e);
       document.getElementById('slots-container').innerHTML =
-        `<div class="load-error">Нет связи: ${e.message}</div>`;
+        `<div class="load-error">${/^40[13]\b/.test(e.message)
+          ? 'Сессия закончилась. Закрой приложение и открой его из чата снова.'
+          : 'Не удалось загрузить день. Проверь интернет и попробуй ещё раз.'}</div>`;
     }
   }
 
@@ -143,10 +145,11 @@
     const chips = [];
     if (g.bmr) chips.push(`${icon('flame')}БМР ${g.bmr}`);
     const actToday = g.activity_today;  // null, если за день нет синка часов
+    const dayWord = sameDay(state.date, new Date()) ? 'сег' : 'за день';
     const actAvg = g.activity_avg;       // среднее за 14 дней
-    if (actAvg) chips.push(`${icon('bolt')}${actAvg} ср${actToday != null ? ` <span class="chip-dim">· ${actToday} сег</span>` : ''}`);
+    if (actAvg) chips.push(`${icon('bolt')}${actAvg} ср${actToday != null ? ` <span class="chip-dim">· ${actToday} ${dayWord}</span>` : ''}`);
     // Без среднего и при нуле за сегодня (часы ещё не синкнулись) чип ничего не сообщает.
-    else if (actToday) chips.push(`${icon('bolt')}<span class="chip-dim">${actToday} сег</span>`);
+    else if (actToday) chips.push(`${icon('bolt')}<span class="chip-dim">${actToday} ${dayWord}</span>`);
     const goalPct = g.deficit_pct ?? g.calorie_goal_pct;
     if (goalPct != null) {
       const mode = goalPct < 0 ? `дефицит ${Math.abs(goalPct)}%` : goalPct > 0 ? `профицит ${goalPct}%` : 'поддержание';
@@ -198,7 +201,7 @@
         <div class="slot dim" data-slot="${slot}">
           <div class="slot-left">
             <div class="slot-title">${slotIcon(slot)}${SLOT_LABEL[slot]}</div>
-            <div class="slot-empty">Пришлите фото или текст в чат</div>
+            <div class="slot-empty">Пришли фото или текст в чат</div>
           </div>
           <div class="slot-right">
             <span class="slot-meta slot-meta-empty">—</span>

@@ -77,7 +77,7 @@ def test_reminder_sent_when_not_taken_today(test_db):
     _seed(test_db, supplement_dates=[TODAY - timedelta(days=1)])
     sent = _run(test_db, datetime(2026, 11, 8, 11, 5, tzinfo=TZ))
     assert len(sent) == 1
-    assert "добавки/лекарства" in sent[0]
+    assert "прими добавки" in sent[0]
 
 
 def test_taken_after_window_start_suppresses_next_runs(test_db):

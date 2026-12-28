@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from datetime import date
 
@@ -21,6 +22,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import Message, ReplyKeyboardMarkup, KeyboardButton, ReplyKeyboardRemove
 
+logger = logging.getLogger(__name__)
 router = Router()
 
 # ── FSM states ────────────────────────────────────────────────────────────────
@@ -400,6 +402,7 @@ async def _save_profile(message: Message, state: FSMContext):
         )
     except Exception as e:
         db.rollback()
-        await message.answer(f"❌ Ошибка сохранения: {e}", reply_markup=_REMOVE_KB)
+        logger.exception("setup: профиль не сохранился: %s", e)
+        await message.answer("❌ Не сохранилось. Попробуй ещё раз через минуту.", reply_markup=_REMOVE_KB)
     finally:
         db.close()

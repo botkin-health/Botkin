@@ -17,6 +17,7 @@ from core.env import botkin_env
 
 RESTART_COMMAND = "/restart"
 NEXT_DAY_COMMAND = "/nextday"
+SUNDAY_COMMAND = "/sunday"
 
 
 def _restart_onboarding(user_id: int) -> None:
@@ -28,7 +29,7 @@ def _restart_onboarding(user_id: int) -> None:
         user = db.query(User).filter_by(telegram_id=user_id).first()
         if user:
             user.onboarding_step = "goal"
-            user.onboarding_data = {"track": "b2c", "source": ""}
+            user.onboarding_data = {"track": "b2c", "source": "", "first_food_pending": True}
             # С токеном напоминание бросившим анкету не приходит: он есть только у прошедших её.
             user.health_token = None
             db.commit()
@@ -93,6 +94,14 @@ class PollingOnboardingMiddleware(BaseMiddleware):
 
         if message.text == NEXT_DAY_COMMAND and botkin_env() == "dev":
             await message.answer(await asyncio.to_thread(_next_day, message.from_user.id))
+            return None
+
+        # Воскресное сообщение шлёт рассылка по расписанию, на стенде показываем его сразу.
+        if message.text == SUNDAY_COMMAND and botkin_env() == "dev":
+            from core.health.weekly_nutrition import KB_SUNDAY
+            from handlers.week import show_week
+
+            await show_week(message, message.from_user.id, KB_SUNDAY)
             return None
 
         msg = message.model_dump(mode="json", by_alias=True, exclude_none=True)

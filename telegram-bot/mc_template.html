@@ -456,9 +456,9 @@ html.embed { overflow-x: hidden; }
     <div class="sub" id="hp-sub"></div>
   </a>
   <a href="#medical-section" class="card card-link" title="Перейти к таблице биомаркеров ↓">
-    <div class="card-label"><span class="status ok"></span>Баланс биомаркеров <span class="card-link-arrow">↓</span></div>
+    <div class="card-label"><span class="status ok"></span>Общий баланс <span class="card-link-arrow">↓</span></div>
     <div class="big-number g" id="h-score">—</div>
-    <div class="sub" id="h-score-sub">% маркеров в оптимуме</div>
+    <div class="sub" id="h-score-sub">пока нет данных</div>
   </a>
 </div>
 
@@ -807,9 +807,9 @@ document.getElementById('h-weight').textContent = hasWeight ? sw.last.toFixed(2)
 document.getElementById('h-delta').textContent = hasWeight ? sw.delta.toFixed(2) : '—';
 document.getElementById('h-start-w').textContent = hasWeight ? sw.first : '—';
 document.getElementById('h-start-d').textContent = hasWeight ? sw.first_date : '—';
-const _goal = D.meta.target_weight || 75;
-document.getElementById('h-remain').textContent = hasWeight ? (sw.last - _goal).toFixed(2) + ' кг' : '—';
-const pct = (hasWeight && sw.first !== _goal) ? Math.min(100, 100 * Math.max(0, (sw.first - sw.last) / (sw.first - _goal))) : 0;
+const _goal = D.meta.target_weight;
+document.getElementById('h-remain').textContent = hasWeight && _goal ? (sw.last - _goal).toFixed(2) + ' кг' : '—';
+const pct = (hasWeight && _goal && sw.first !== _goal) ? Math.min(100, 100 * Math.max(0, (sw.first - sw.last) / (sw.first - _goal))) : 0;
 document.getElementById('h-progress').style.width = pct.toFixed(1) + '%';
 document.getElementById('h-fat').textContent = hasFat ? sf.last.toFixed(1) + '%' : '—';
 document.getElementById('h-fat-delta').textContent = hasFat ? (sf.delta >= 0 ? '+' : '') + sf.delta.toFixed(1) + ' п.п.' : '—';
@@ -845,17 +845,13 @@ if (muscleEl) muscleEl.textContent = mlast != null ? mlast.toFixed(1) : '—';
     subEl.innerHTML = sub;
   }
 })();
-document.getElementById('h-score').textContent = D.overall_score > 0 ? D.overall_score + '/100' : '?';
-// Динамическая подпись: реальное число осей radar (биомаркеры + питание/активность/сон если есть)
+document.getElementById('h-score').textContent = Object.keys(D.radar || {}).length ? D.overall_score + '/100' : '—';
+// Подпись: из каких осей сложилась оценка (биомаркеры, питание, активность, сон)
 (function() {
-  const radarKeys = D.radar ? Object.keys(D.radar).filter(k => D.radar[k] > 0) : [];
-  const n = radarKeys.length;
+  const radarKeys = Object.keys(D.radar || {});
   const subEl = document.getElementById('h-score-sub');
-  if (subEl && n > 0) {
-    // Корректное склонение: 1 системе, 2-4 системам, 5+ системам
-    const word = (n % 10 === 1 && n % 100 !== 11) ? 'системе'
-               : ((n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14)) ? 'системам' : 'системам');
-    subEl.textContent = `% маркеров в оптимуме по ${n} ${word}`;
+  if (subEl && radarKeys.length) {
+    subEl.textContent = 'Средняя оценка: ' + radarKeys.join(', ').toLowerCase();
   }
 })();
 
@@ -993,8 +989,9 @@ const last = (o) => { const s = Object.entries(o).sort(); return s.length ? s[s.
 // Helper: формирует подпись «посл. N» где N — последнее значение, с защитой от null
 const lastLabel = (data, suffix) => {
   const v = last(data);
-  if (v == null || v === '') return '';
-  return `посл. ${v}${suffix ? ' · ' + suffix : ''}`;
+  if (v == null || v === '' || v === '—') return '';
+  const day = Object.keys(data).sort().pop().slice(5).split('-').reverse().join('.');
+  return `посл. ${v} · ${suffix ? suffix + ' ' : ''}${day}`;
 };
 
 // dash(): если значение пустое/0 — возвращает прочерк, иначе само значение
@@ -1025,11 +1022,11 @@ if (_sourcesEl) {
 
 const streams = [
   // ── Строка 1: Как я сейчас (Recovery & Readiness) ─────────────────────────
-  { name: '🔋 Body Battery', val: dash(T.bb_avg), unit: dashUnit(T.bb_avg, '/100 ср'), last_: lastLabel(D.body_battery, 'сегодня'), data: D.body_battery, color: COLOR.g },
-  { name: '💗 HRV', val: dash(T.hrv_avg), unit: dashUnit(T.hrv_avg, 'мс ср'), last_: lastLabel(D.hrv, 'за прошлую ночь'), data: D.hrv, color: COLOR.r },
-  { name: '😴 Сон', val: dash(T.sleep_avg), unit: dashUnit(T.sleep_avg, 'ч ср'), last_: lastLabel(D.sleep_h, 'прошлая ночь'), data: D.sleep_h, color: COLOR.p },
-  { name: '💓 Пульс покоя', val: dash(T.rhr_avg), unit: dashUnit(T.rhr_avg, 'уд/мин ср'), last_: lastLabel(D.rhr, 'сегодня'), data: D.rhr, color: COLOR.r },
-  { name: '😰 Стресс', val: dash(T.stress_avg), unit: dashUnit(T.stress_avg, '/100 ср'), last_: lastLabel(D.stress, 'сегодня'), data: D.stress, color: COLOR.y },
+  { name: '🔋 Body Battery', val: dash(T.bb_avg), unit: dashUnit(T.bb_avg, '/100 ср'), last_: lastLabel(D.body_battery), data: D.body_battery, color: COLOR.g },
+  { name: '💗 HRV', val: dash(T.hrv_avg), unit: dashUnit(T.hrv_avg, 'мс ср'), last_: lastLabel(D.hrv, 'ночь'), data: D.hrv, color: COLOR.r },
+  { name: '😴 Сон', val: dash(T.sleep_avg), unit: dashUnit(T.sleep_avg, 'ч ср'), last_: lastLabel(D.sleep_h, 'ночь'), data: D.sleep_h, color: COLOR.p },
+  { name: T.rhr_kind === 'mixed' ? '💓 Пульс, средний' : '💓 Пульс покоя', val: dash(T.rhr_avg), unit: dashUnit(T.rhr_avg, 'уд/мин ср'), last_: lastLabel(D.rhr), data: D.rhr, color: COLOR.r },
+  { name: '😰 Стресс', val: dash(T.stress_avg), unit: dashUnit(T.stress_avg, '/100 ср'), last_: lastLabel(D.stress), data: D.stress, color: COLOR.y },
   { name: '🩺 Давление', val: T.bp_last || '—', unit: '', last_: T.bp_last ? 'последнее измерение' : 'нет данных', data: D.bp_sys, color: COLOR.r },
   ...(CAP.has_cgm && D.cgm && D.cgm.available ? [{ name: '🩸 Глюкоза', val: D.cgm.current != null ? D.cgm.current.toFixed(1) : '—', unit: 'ммоль/л', last_: D.cgm.tir_pct != null ? 'TIR ' + D.cgm.tir_pct + '%' : 'CGM', data: null, color: COLOR.g }] : []),
   // ── Строка 2: Что я делал (Activity & Nutrition) ───────────────────────────
@@ -1042,8 +1039,8 @@ const streams = [
     last_: T.prot_target ? 'цель ' + T.prot_target + 'г · ' + (T.prot_avg >= T.prot_target ? '✓' : '−' + (T.prot_target - Math.round(T.prot_avg)) + 'г') : (T.prot_avg ? Math.round(T.prot_avg) + 'г' : '—'),
     data: D.prot, color: T.prot_target && T.prot_avg < T.prot_target ? COLOR.r : COLOR.y },
   // ── Строка 3: Контекст и прогресс (Body, Environment, Medical) ────────────
-  { name: '⚖️ Вес сегодня', val: hasWeight ? sw.last.toFixed(2) : '—', unit: hasWeight ? 'кг' : '', last_: D.meta.target_weight ? 'цель ' + D.meta.target_weight : 'нет цели', data: D.weight, color: COLOR.g },
-  { name: '💊 Добавки', val: dash(T.supp_days_n), unit: dashUnit(T.supp_days_n, 'дней'), last_: T.supp_days_n ? '85%' : '—', data: null, color: COLOR.p },
+  { name: '⚖️ Вес, последний', val: hasWeight ? sw.last.toFixed(2) : '—', unit: hasWeight ? 'кг' : '', last_: D.meta.target_weight ? 'цель ' + D.meta.target_weight : 'нет цели', data: D.weight, color: COLOR.g },
+  { name: '💊 Добавки', val: dash(T.supp_days_n), unit: dashUnit(T.supp_days_n, 'дней'), last_: T.supp_days_n ? Math.round(T.supp_days_n/D.meta.total_days*100) + '% дней' : '—', data: null, color: COLOR.p },
   { name: '🍷 Алкоголь', val: dash(T.alco_days_n), unit: dashUnit(T.alco_days_n, '/' + D.meta.total_days + ' дн'), last_: T.alco_days_n ? Math.round(T.alco_days_n/D.meta.total_days*100) + '%' : '—', data: null, color: COLOR.r },
   { name: '🏠 CO₂ дома', val: dash(T.co2_avg), unit: dashUnit(T.co2_avg, 'ppm ср'), last_: T.co2_avg ? lastOr(D.co2, 'сейчас') : 'нет датчика', data: D.co2, color: COLOR.b },
   { name: '🌡️ T° дома', val: dash(T.temp_home_avg), unit: dashUnit(T.temp_home_avg, '°C ср'), last_: T.temp_home_avg ? (last(D.temp_home) + '°C') : 'нет датчика', data: D.temp_home, color: COLOR.y },
@@ -1181,6 +1178,12 @@ bioRefs.map(([k, nm, lo, hi, sys]) => {
   if (!info || info.val == null) return '';
   const v = info.val;
   let color = COLOR.g, status = '✓ опт';
+  // Нормы этих показателей зависят от пола, у нас проверены только мужские.
+  if (['HDL','testosterone','ferritin','ALT','creatinine','uric_acid'].includes(k) && !D.male_norms) {
+    return `<tr><td><b>${nm}</b><br><span style="color:${COLOR.muted};font-size:10px;">${sys}</span></td>
+      <td class="val">${v} <span style="color:${COLOR.muted};font-size:10px;">${info.unit}</span></td>
+      <td style="color:${COLOR.muted};font-size:11px;">смотри бланк</td><td>—</td><td class="d">${info.date}</td></tr>`;
+  }
   if (k === 'HDL' || k === 'vitamin_D' || k === 'testosterone') {
     if (v < lo) { color = COLOR.y; status = '↓ ниже'; }
   } else {
@@ -1274,20 +1277,24 @@ bioRefs.map(([k, nm, lo, hi, sys]) => {
   const tbl = document.getElementById('metabolic-table');
   if (!tbl || !met) return;
   // Only count criteria where we have actual data AND it's violated
-  const failCount = met.criteria.filter(c => c.val !== null && c.val !== undefined && !c.pass).length;
-  const hasDataCount = met.criteria.filter(c => c.val !== null && c.val !== undefined).length;
+  const isKnown = c => c.val !== null && c.val !== undefined && c.pass !== null && c.pass !== undefined;
+  const failCount = met.criteria.filter(c => isKnown(c) && !c.pass).length;
+  const hasDataCount = met.criteria.filter(isKnown).length;
+  const unknownCount = met.criteria.length - hasDataCount;
   const diagColor = failCount >= 3 ? COLOR.r : failCount >= 1 ? COLOR.y : COLOR.g;
   const diagLabel = hasDataCount === 0
-    ? `— MetSyn: нет данных`
+    ? `— Нет данных`
     : failCount >= 3
-      ? `⚠ MetSyn ЕСТЬ (${failCount}/${hasDataCount} критериев нарушено)`
-      : `✓ MetSyn нет — ${failCount}/${hasDataCount} критериев нарушено`;
+      ? `⚠ Признаки метаболического синдрома: нарушено ${failCount} из ${hasDataCount}, обсуди с врачом`
+    : failCount + unknownCount >= 3
+      ? `— Данных мало: известно ${hasDataCount} из ${met.criteria.length}, нарушено ${failCount}`
+      : `✓ Метаболического синдрома нет: нарушено ${failCount} из ${hasDataCount}`;
   tbl.innerHTML = `<thead><tr><th colspan="5" style="color:${diagColor};font-size:12px;padding:4px 8px 10px;">${diagLabel}</th></tr>` +
     `<tr><th>Критерий</th><th>Значение</th><th>Порог</th><th>Статус</th><th>Примечание</th></tr></thead><tbody>` +
   met.criteria.map(c => {
     const hasVal = c.val !== null && c.val !== undefined;
-    const color = !hasVal ? COLOR.muted : c.pass ? COLOR.g : COLOR.r;
-    const statusText = !hasVal ? '— нет данных' : c.pass ? '✓ норма' : '✕ нарушен';
+    const color = !isKnown(c) ? COLOR.muted : c.pass ? COLOR.g : COLOR.r;
+    const statusText = !hasVal ? '— нет данных' : !isKnown(c) ? '— укажи пол в профиле' : c.pass ? '✓ норма' : '✕ нарушен';
     return `<tr>
       <td><b>${c.name}</b></td>
       <td class="val"><span style="color:${color};">${hasVal ? c.val : '—'}</span> <span style="color:${COLOR.muted};font-size:10px;">${c.unit}</span></td>
@@ -1589,9 +1596,8 @@ renderHeatmap();
   // KPI explain тексты с динамическими bpm
   // Z2 (aerobic base) — Maffetone 180-возраст. Считаем точно из HR-сэмплов
   // для любой активности (бег / силовая / CrossFit — всё что попало в коридор).
-  const _age = D.meta.user_age || 49;
-  const _z2top = 180 - _age;
-  const _z2bot = Math.max(105, _z2top - 17);
+  const _z2top = hz.z2_top;
+  const _z2bot = hz.z1_top + 1;
   setText('kpi-z2-explain', `пульс ${_z2bot}–${_z2top} (Maffetone Z2), точно из HR-сэмплов любой тренировки`);
   setText('kpi-hiit-explain', `высокий пульс >80% макс (≥${hz.z3_top + 1} bpm) — для VO2max`);
 })();

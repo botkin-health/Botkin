@@ -18,6 +18,7 @@ All endpoints require a valid Telegram WebApp initData via `get_tg_user`.
 
 from collections import defaultdict, deque
 from datetime import date as date_type, datetime
+from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -56,6 +57,12 @@ SLOT_LABELS = {
 class SupplementTakePayload(BaseModel):
     date: str = Field(..., description="YYYY-MM-DD")
     name: str = Field(..., min_length=1, max_length=255)
+    slot: Optional[str] = None  # какую из строк отметили, если добавка пьётся утром и вечером
+    log_id: Optional[int] = None  # какую отметку снять
+
+
+def _is_evening(hhmm: str) -> bool:
+    return hhmm >= "15:00"
 
 
 def _parse_date(date_str: str) -> date_type:
@@ -95,17 +102,26 @@ async def get_supplements_day(
             tstr = log.time.strftime("%H:%M") if log.time else ""
             taken_by_name[key].append((tstr, log.id))
 
+        # Добавка дважды в день: сначала отдаём отметку строке своей половины дня,
+        # остаток — по порядку. Иначе вечерняя галочка появлялась у утренней строки.
+        entries: dict[int, tuple] = {}
+        for strict in (True, False):
+            for i, item in enumerate(planned):
+                logs = taken_by_name[normalize_supplement_name((item.get("name") or "").strip())]
+                fits = [e for e in logs if not strict or _is_evening(e[0]) == (item.get("slot") == "evening")]
+                if i not in entries and fits:
+                    entries[i] = fits[0]
+                    logs.remove(fits[0])
+
         slots: dict[str, list[dict]] = {k: [] for k in SLOTS}
         total = 0
         taken_count = 0
-        for item in planned:
+        for i, item in enumerate(planned):
             name = (item.get("name") or "").strip()
             slot = item.get("slot") or "morning_with"
             if slot not in slots:
                 slot = "morning_with"
-            key = normalize_supplement_name(name)
-            # Consume one log entry per scheduled occurrence (FIFO by time).
-            entry = taken_by_name[key].popleft() if taken_by_name[key] else None
+            entry = entries.get(i)
             # Per-item dose from the user's own settings (no cross-user defaults).
             dose = item.get("dose")
             slots[slot].append(
@@ -173,6 +189,10 @@ async def take_supplement(
             }
 
         now_msk = now_in_user_tz(user_id).time().replace(microsecond=0)
+        if scheduled_count > 1 and payload.slot in SLOTS:
+            # Отметили вечернюю строку утром (или наоборот): время ставим из её половины дня.
+            if (payload.slot == "evening") != _is_evening(now_msk.strftime("%H:%M")):
+                now_msk = now_msk.replace(hour=21 if payload.slot == "evening" else 9)
         # Dose from the user's own configured schedule (no cross-user defaults).
         dose = dose_from_user_schedule(planned, payload.name)
         log = create_supplement_log(
@@ -187,7 +207,7 @@ async def take_supplement(
         # Auto-log nutritional supplements (psyllium → fiber, whey → protein, etc.)
         # so they show up in the daily food budget. Paired by (date, time).
         # Одной транзакцией: сбой записи еды не оставляет отметку без калорий.
-        mirror_supplement_to_nutrition(db, user_id, for_date, now_msk, payload.name, commit=False)
+        mirror_supplement_to_nutrition(db, user_id, for_date, now_msk, payload.name, commit=False, dosage=dose)
         db.commit()
         return {
             "status": "created",
@@ -211,16 +231,15 @@ async def untake_supplement(
 
     db = SessionLocal()
     try:
-        row = (
-            db.query(SupplementLog)
-            .filter(
-                SupplementLog.user_id == user_id,
-                SupplementLog.date == for_date,
-                SupplementLog.supplement_name.ilike(payload.name.strip()),
-            )
-            .order_by(SupplementLog.time.desc())
-            .first()
+        query = db.query(SupplementLog).filter(
+            SupplementLog.user_id == user_id,
+            SupplementLog.date == for_date,
         )
+        if payload.log_id:
+            query = query.filter(SupplementLog.id == payload.log_id)
+        else:
+            query = query.filter(SupplementLog.supplement_name.ilike(payload.name.strip()))
+        row = query.order_by(SupplementLog.time.desc()).first()
         if not row:
             return {"status": "not_found"}
         # Capture before delete — needed for paired nutrition_log cleanup.

@@ -41,6 +41,7 @@ except Exception:  # pragma: no cover - dotenv опционален
 
 import requests  # noqa: E402
 
+from core.health import weekly_nutrition  # noqa: E402
 from core.infra.tz import get_user_tz  # noqa: E402
 from core.reminders.meal_reminders import (  # noqa: E402
     DEFAULT_GRACE_MINUTES,
@@ -66,12 +67,14 @@ SUPPLEMENT_WINDOW_MIN = 120  # окно после supplement_reminder_time
 LOGGED_PRE_MINUTES = 90  # «приём залогирован», если запись в [slot-90, slot+grace]
 
 
-def _send(token: str, chat_id: int, text: str, dry: bool, reply_markup: dict | None = None) -> bool:
+def _send(token: str, chat_id: int, text: str, dry: bool, reply_markup: dict | None = None, html: bool = False) -> bool:
     if dry:
         logger.info("[dry] -> %s: %s", chat_id, text.replace("\n", " ")[:80])
         return True
     url = f"{TELEGRAM_API_BASE}/bot{token}/sendMessage"
     payload = {"chat_id": chat_id, "text": text}
+    if html:
+        payload["parse_mode"] = "HTML"
     if reply_markup is not None:
         payload["reply_markup"] = reply_markup
     resp = requests.post(url, json=payload, timeout=REQUEST_TIMEOUT)
@@ -379,11 +382,57 @@ def dispatch_first_week(db, token: str, dry: bool = False, now_fn=None) -> int:
                     meta={"days": len(fresh["days"])},
                 )
                 db.commit()
-            if _send(token, uid, text, dry, reply_markup=keyboard):
+            if _send(token, uid, text, dry, reply_markup=keyboard, html=True):
                 sent += 1
         except Exception:  # noqa: BLE001 — один пользователь не должен срывать рассылку остальным
             logger.exception("first_week: ошибка для user_id=%s, пропускаю", uid)
             db.rollback()
+    return sent
+
+
+def dispatch_week_summary(db, token: str, dry: bool = False, now_fn=None) -> int:
+    """Итог недели в воскресенье вечером — всем, у кого записей хватает и кто не отказался.
+
+    Отметка — до ИИ и отправки, как в dispatch_onboarding_nudge: лучше потерять сообщение, чем прислать два.
+    """
+    from core.infra.tz import get_user_tz  # lazy: патчится в тестах поверх модуля
+    from database.models import NutritionLog, User
+
+    if now_fn is None:
+
+        def now_fn(tz):
+            return datetime.now(tz)
+
+    since = now_fn(timezone.utc).date() - timedelta(days=7)
+    people = (
+        db.query(User.telegram_id, User.onboarding_data)
+        .filter(
+            User.is_active.is_(True),
+            User.telegram_id.in_(db.query(NutritionLog.user_id).filter(NutritionLog.date >= since)),
+        )
+        .all()
+    )
+    db.rollback()  # дальше ИИ: транзакцию через сеть не держим
+    sent = 0
+    for uid, data in people:
+        try:
+            now_local = now_fn(get_user_tz(uid))
+            if not weekly_nutrition.is_sunday_time((data or {}).get(weekly_nutrition.KEY) or {}, now_local):
+                continue
+            week = weekly_nutrition.build_week(uid, now_local)
+            if not week.enough:
+                continue
+            step = None
+            if not dry:
+                weekly_nutrition.update_state(uid, "week_summary_sent", sent=now_local.date().isoformat())
+                try:
+                    step = weekly_nutrition.week_step(uid, week)
+                except Exception:  # noqa: BLE001 — итог полезен и без совета
+                    logger.exception("week_summary: ИИ не ответил user_id=%s", uid)
+            if _send(token, uid, week.with_step(step), dry, reply_markup=weekly_nutrition.KB_SUNDAY, html=True):
+                sent += 1
+        except Exception:  # noqa: BLE001 — один пользователь не должен срывать рассылку остальным
+            logger.exception("week_summary: ошибка для user_id=%s, пропускаю", uid)
     return sent
 
 
@@ -445,7 +494,7 @@ def run(dry: bool = False) -> int:
                             last_sent[SUPPLEMENT_KEY] = today_iso
                             changed = True
                         else:
-                            text = "💊 Напоминание: не забудьте принять добавки/лекарства и отметить приём."
+                            text = "💊 Напоминание: прими добавки и лекарства и отметь приём."
                             if _send(token, uid, text, dry):
                                 last_sent[SUPPLEMENT_KEY] = today_iso
                                 sent_total += 1
@@ -471,6 +520,9 @@ def run(dry: bool = False) -> int:
 
         # --- «Неделя знакомства»: счётчик и одно напоминание согласившимся. ---
         sent_total += dispatch_first_week(db, token, dry)
+
+        # --- Итог недели в воскресенье вечером. ---
+        sent_total += dispatch_week_summary(db, token, dry)
     finally:
         db.close()
 

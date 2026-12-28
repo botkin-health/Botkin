@@ -86,6 +86,7 @@ def test_norm_line():
 async def test_full_walk_with_new_buttons(mock_send, _le):
     """Все семь ответов новыми кнопками → done: по сообщению на шаг, в конце норма и выбор."""
     db = MagicMock()
+    db.query.return_value.filter_by.return_value.first.return_value = None  # еды ещё нет
     user = MagicMock(
         telegram_id=1, onboarding_step="goal", onboarding_data={}, health_token=None, share_token=None, height_cm=None
     )

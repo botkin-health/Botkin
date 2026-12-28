@@ -6,6 +6,7 @@ Supplement Service - PostgreSQL Version
 
 import html
 import logging
+import re
 from datetime import date, datetime, timedelta
 from typing import List, Dict, Optional
 
@@ -107,34 +108,36 @@ def supplement_canonical_from_display(meal_name: str) -> Optional[str]:
     return None
 
 
+def _dose_grams(dosage: Optional[str]) -> Optional[float]:
+    """«15 г» → 15.0. Миллиграммы, ложки, «25 г белка» и неправдоподобные дозы → None."""
+    m = re.search(r"(\d+(?:[.,]\d+)?)\s*(?:г|гр|грамм\w*|g)\b(?!\s*(?:белк|protein))", (dosage or "").lower())
+    grams = float(m.group(1).replace(",", ".")) if m else 0
+    return grams if 1 <= grams <= 150 else None
+
+
 def mirror_supplement_to_nutrition(
-    db, user_id: int, target_date, current_time, supplement_name: str, commit: bool = True
+    db,
+    user_id: int,
+    target_date,
+    current_time,
+    supplement_name: str,
+    commit: bool = True,
+    dosage: Optional[str] = None,
 ) -> None:
     """If `supplement_name` matches a known nutritional supplement, create a
     paired nutrition_log entry with the SAME `current_time`, so the food
     editor and supplements panel can find each other by (date, time, name).
 
+    dosage — доза в граммах («15 г») пересчитывает КБЖУ; без граммов берём обычную порцию.
     commit=False — в транзакции вызывающего: приём и его еда пишутся вместе."""
     canonical = _canonical_supplement_name(supplement_name)
     nutri = SUPPLEMENT_NUTRITION.get(canonical) if canonical else None
     if not nutri:
         return
-    food_item = {
-        "name": nutri["display"],
-        "weight_g": nutri["weight_g"],
-        "calories": nutri["calories"],
-        "protein": nutri["protein"],
-        "fats": nutri["fats"],
-        "carbs": nutri["carbs"],
-        "fiber": nutri["fiber"],
-    }
-    totals = {
-        "calories": nutri["calories"],
-        "protein": nutri["protein"],
-        "fats": nutri["fats"],
-        "carbs": nutri["carbs"],
-        "fiber": nutri["fiber"],
-    }
+    grams = _dose_grams(dosage) or nutri["weight_g"]
+    share = grams / nutri["weight_g"]
+    totals = {k: round(nutri[k] * share, 1) for k in ("calories", "protein", "fats", "carbs", "fiber")}
+    food_item = {"name": nutri["display"], "weight_g": grams, **totals}
     create_nutrition_log(
         db,
         user_id=user_id,
@@ -313,7 +316,7 @@ def save_supplements(items: List, user_id: int, date_str: Optional[str] = None) 
             # If this supplement has known nutritional value — also log it as food
             # so fiber/calories/protein are counted in the daily budget
             # (e.g. psyllium → fiber, whey → protein).
-            mirror_supplement_to_nutrition(db, user_id, target_date, current_time, name, commit=False)
+            mirror_supplement_to_nutrition(db, user_id, target_date, current_time, name, commit=False, dosage=dosage)
 
         # Всё сообщение — одна транзакция: ошибка на любой строке не оставляет
         # половину записанной, и повтор после «Ошибка записи» не даёт дублей.

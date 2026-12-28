@@ -6,29 +6,15 @@
 import html
 import os
 import logging
-import re
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-# Паттерн для определения алкогольных напитков в названиях продуктов
-_ALCOHOL_RE = re.compile(
-    r"(?<![а-яА-ЯёЁa-zA-Z])(вин[оаеуи]|шампанское|шампанского|шампанским|виски|whisky|whiskey|"
-    r"ром(?![а-яА-ЯёЁ])|джин|gin|водк[аиу]|просекко|prosecco|пив[оаеу]|пива|"
-    r"beer|коньяк|коньяка|текил[аеуыой]|ликер|ликёр|бренди|brandy|портвейн|саке|sake|"
-    r"рислинг|chardonnay|мерло|каберне|совиньон|игристое|негрони|"
-    r"бокал\s+\w+\s+вин|бокал\s+вин)",
-    re.IGNORECASE,
-)
-_NON_ALCOHOL_RE = re.compile(r"0[,.]0\s*%?|безалкогол|non.?alcohol", re.IGNORECASE)
+from core.food.alcohol import is_alcohol
 
 
 def detect_alcohol(meal_items: List[Dict]) -> bool:
     """Возвращает True если хотя бы один продукт является алкоголем."""
-    for item in meal_items:
-        name = str(item.get("product") or item.get("name") or "")
-        if _ALCOHOL_RE.search(name) and not _NON_ALCOHOL_RE.search(name):
-            return True
-    return False
+    return any(is_alcohol(str(i.get("product") or i.get("name") or i.get("food") or "")) for i in meal_items)
 
 
 # Issue #115: оценка веса порции по типу блюда вместо слепого дефолта 200г.

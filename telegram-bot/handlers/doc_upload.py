@@ -28,6 +28,7 @@ from aiogram.types import (
     Message,
 )
 
+from core.vision.image_convert import needs_jpeg, to_jpeg
 from core.health.onboarding_lists import ALLERGY_KEYS, CONDITION_KEYS, is_known, onboarding_list
 from database import SessionLocal
 from database.crud import merge_onboarding_lists
@@ -89,6 +90,7 @@ _STALE_PENDING_SECONDS = 24 * 3600
 # Страниц текстового PDF для разбора: досье бывает на 15+ страниц (#559), а
 # больше 40 — уже не медицинский документ, а книга.
 _MAX_PDF_PAGES = 40
+_MAX_SCAN_PAGES = 10  # каждая страница скана — отдельный платный вызов модели
 _PREVIEW_SERIES_DATES = 6
 
 
@@ -324,6 +326,11 @@ def _preview_text(extracted: dict[str, Any], existing: Optional[dict] = None) ->
             0,
             f"⚠️ Не получилось разобрать {failed} из {total} частей документа — часть дат может "
             "не попасть в динамику. Можно сохранить то, что есть, или прислать документ ещё раз.\n",
+        )
+
+    if extracted.get("_pages_read"):
+        lines.insert(
+            0, f"⚠️ Прочитал первые {extracted['_pages_read']} страниц скана. Остальные пришли отдельным файлом.\n"
         )
 
     # Issue #441 п.2: значения из extracted приходят из LLM-экстрактора и могут
@@ -696,8 +703,13 @@ async def run_doc_pipeline(
     из нескольких файлов (альбом/ZIP, issue #499). Одиночный файл — как
     раньше, без пометки.
     """
-    from core.health.doc_extractor import extract_medical_data, extract_medical_data_from_pages, needs_chunking
-    from handlers.photo import _extract_pdf_pages, _pdf_to_images
+    from core.health.doc_extractor import (
+        extract_medical_data,
+        extract_medical_data_from_images,
+        extract_medical_data_from_pages,
+        needs_chunking,
+    )
+    from handlers.photo import _extract_pdf_pages, _pdf_page_count, _pdf_to_images
 
     user_id = user_id if user_id is not None else message.from_user.id
     await _cleanup_stale_pending(user_id, state)
@@ -758,17 +770,30 @@ async def run_doc_pipeline(
                         logger.debug("run_doc_pipeline: не удалось показать пометку о длинном документе")
                 extracted = await extract_medical_data_from_pages(pdf_pages, user_id=user_id)
             else:
-                # Сканированный PDF — берём первую страницу как изображение
+                # Сканированный PDF — читаем страницы как изображения
                 pages = await loop.run_in_executor(
-                    None, contextvars.copy_context().run, lambda: _pdf_to_images(tmp_path, max_pages=1)
+                    None, contextvars.copy_context().run, lambda: _pdf_to_images(tmp_path, max_pages=_MAX_SCAN_PAGES)
                 )
                 if pages:
-                    extracted = await extract_medical_data(pages[0].read_bytes(), "image/jpeg", user_id=user_id)
+                    try:
+                        images = [p.read_bytes() for p in pages]
+                    finally:
+                        for p in pages:
+                            p.unlink(missing_ok=True)
+                    if len(images) > 1:
+                        try:
+                            await processing.edit_text(f"⏳ Это скан ({len(images)} стр.), читаю по страницам…")
+                        except Exception:
+                            logger.debug("run_doc_pipeline: не удалось показать пометку о скане")
+                    extracted = await extract_medical_data_from_images(images, "image/png", user_id=user_id)
+                    if extracted and _pdf_page_count(tmp_path) > len(images):
+                        extracted["_pages_read"] = len(images)
                 else:
                     extracted = {}
         else:
+            image = await asyncio.to_thread(to_jpeg, content) if needs_jpeg(ext) else content
             media_type = "image/png" if ext == ".png" else "image/jpeg"
-            extracted = await extract_medical_data(content, media_type, user_id=user_id)
+            extracted = await extract_medical_data(image, media_type, user_id=user_id)
     except Exception:
         logger.exception("doc_upload: экстракция не удалась (user %s)", user_id)
         extracted = {}
@@ -845,7 +870,7 @@ async def cmd_doc(message: Message, state: FSMContext) -> None:
     await state.set_state(DocUpload.waiting)
     await message.answer(
         "📄 Пришли PDF, фото или скан анализа / заключения врача.\n\n"
-        "Поддерживаются: PDF, JPG, PNG, HEIC, а также ZIP-архив или сразу "
+        "Поддерживаются: PDF, JPG, PNG, WebP, HEIC, а также ZIP-архив или сразу "
         "несколько файлов — разберу по одному.\n"
         "Выйти из режима загрузки — /cancel.",
         parse_mode="HTML",

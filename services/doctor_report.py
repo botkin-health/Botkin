@@ -26,6 +26,8 @@ import requests
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from core.infra.tz import now_in_user_tz
+
 logger = logging.getLogger(__name__)
 
 # Presentation-слой биомаркеров (label/unit/референсы) — то, чего нет в kb_schema.
@@ -242,7 +244,7 @@ def _vitals(db: Session, user_id: int, chrome: dict) -> list[str]:
 
 def _social(db: Session, user_id: int, chrome: dict) -> list[str]:
     """Лёгкая сводка образа жизни: тренировки за последний месяц."""
-    since = date.today() - timedelta(days=_ACTIVITY_WINDOW_DAYS)
+    since = now_in_user_tz(user_id).date() - timedelta(days=_ACTIVITY_WINDOW_DAYS - 1)
     n = db.execute(
         text("SELECT COUNT(*) AS n FROM workouts WHERE user_id = :uid AND date >= :since"),
         {"uid": user_id, "since": since},
@@ -324,7 +326,7 @@ def assemble_doctor_report(db: Session, user_id: int, lang: str = "ru") -> Docto
     if lang != "ru":
         _translate_free_text_sections(sections, lang)
 
-    today = datetime.now(timezone.utc).date().isoformat()
+    today = now_in_user_tz(user_id).date().isoformat()
     return DoctorReport(
         patient_label=patient_label,
         generated_at=today,

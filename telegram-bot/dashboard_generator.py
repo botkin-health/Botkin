@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import math
-import re
 import sys
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -18,9 +17,14 @@ sys.path.append(str(Path(__file__).resolve().parent.parent))
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from core.food.alcohol import is_alcohol
+from core.food.fiber_table import _item_name, _item_weight
 from core.health.phenoage import PHENOAGE_MARKERS, phenoage_from_markers
+from core.health.ref_ranges import explicit_sex
 from core.health.staleness import days_ago_from_str, get_staleness_days, stale_label as _sl
 from core.health.supplements import check_lab_artefacts_for_user
+from core.infra.tz import get_user_tz, now_in_user_tz
+from services.health_summary import BP_DAYS
 
 TEMPLATE_PATH = Path(__file__).parent / "mc_template.html"
 
@@ -438,10 +442,10 @@ def _build_sport_block(user_id: int, user_age: int | None = None) -> dict:
     if z3_pct_of_total > 15:
         sev = "⚠ КРИТИЧНО" if z3_pct_of_total > 25 else "Снизь Z3"
         recs.append(
-            f"{sev}: {z3_pct_of_total}% времени ({z3_min_per_week} мин/нед) в Z3 темп · LT1+ (132-144) — "
+            f"{sev}: {z3_pct_of_total}% времени ({z3_min_per_week} мин/нед) в Z3 темп · LT1+ ({_z2_top + 1}-{_z2_top + 13}) — "
             f"это 'threshold trap' (Joe Friel) / 'no man's land' по Seiler. Высокий стресс без "
             f"аэробного бенефита, ускоряет фатиг и тормозит longevity-адаптации. "
-            f"План: на 1-2 CrossFit/нед держи HR ≤131 (выбирай менее интенсивные блоки или сократи), "
+            f"План: на 1-2 CrossFit/нед держи HR ≤{_z2_top} (выбирай менее интенсивные блоки или сократи), "
             f"и/или добавь чистого Z2 cardio. Цель Seiler/Attia: <15% Z3 от общего времени тренировок."
         )
     if z2_per_week < 75:
@@ -625,6 +629,13 @@ def _build_sport_block(user_id: int, user_age: int | None = None) -> dict:
 # ── CGM block ─────────────────────────────────────────────────────────────────
 
 
+def _local_day(ts, user_id: int) -> str:
+    """Календарный день замера в поясе человека, а не в UTC."""
+    if isinstance(ts, str):
+        ts = datetime.fromisoformat(ts)
+    return (ts.astimezone(get_user_tz(user_id)) if ts.tzinfo else ts).date().isoformat()
+
+
 def _build_cgm_block(db: Session, user_id: int) -> dict:
     """Глюкоза CGM (FreeStyle Libre 3 / LibreLinkUp) за последние 24 часа + TIR за 14 дней.
 
@@ -708,6 +719,31 @@ def _build_cgm_block(db: Session, user_id: int) -> dict:
 # ── payload builder ───────────────────────────────────────────────────────────
 
 
+def _period_start(db: Session, user_id: int, user, today: date) -> date:
+    """Первый день с данными человека (не раньше 06.01.2026 или более ранней регистрации).
+
+    Общий для всех старт завышал период: у новичка недельная нагрузка делилась на год.
+    """
+    project_start = date(2026, 1, 6)
+    registered = user.registered_at.date() if user.registered_at else project_start
+    earliest = min(project_start, registered)
+    first_days = []
+    for table, column in (
+        ("nutrition_log", "date"),
+        ("activity_log", "date"),
+        ("workouts", "date"),
+        ("supplements_log", "date"),
+        ("weights", "measured_at"),
+        ("blood_pressure_logs", "measured_at"),
+    ):
+        first = _one(
+            db, f"SELECT MIN({column}) FROM {table} WHERE user_id=:uid AND {column} >= :s", uid=user_id, s=earliest
+        )
+        if first:
+            first_days.append(date.fromisoformat(str(first)[:10]))
+    return min([*first_days, today]) if first_days else min(max(earliest, registered), today)
+
+
 def _build_payload(db: Session, user_id: int) -> dict:
     """Собирает данные пользователя из PostgreSQL в структуру, совместимую с mc_template.html."""
     from database.models import User, UserSettings
@@ -716,16 +752,19 @@ def _build_payload(db: Session, user_id: int) -> dict:
     if not user:
         raise ValueError(f"User {user_id} not found")
 
-    today = date.today()
-    project_start = date(2026, 1, 6)
-    registered = user.registered_at.date() if user.registered_at else project_start
-    start = min(project_start, registered)  # берём всё с 06.01 или с регистрации
+    today = now_in_user_tz(user_id).date()
+    start = _period_start(db, user_id, user, today)
 
     settings = db.query(UserSettings).filter_by(user_id=user_id).first()
     target_weight = (settings.target_weight_kg if settings else None) or user.target_weight_kg
     target_date_val = settings.target_weight_date if settings else None
     target_date = target_date_val.isoformat() if target_date_val else None
     days_to_target = (target_date_val - today).days if target_date_val else None
+
+    # Цель белка — та же, что в /day и мини-приложении.
+    from core.health.caloric_budget import get_daily_budget
+
+    prot_target = (get_daily_budget(user_id).get("macros") or {}).get("protein") or 80
 
     total_days = (today - start).days + 1
     dates = [(start + timedelta(days=i)).isoformat() for i in range(total_days)]
@@ -734,7 +773,7 @@ def _build_payload(db: Session, user_id: int) -> dict:
     w_rows = _rows(
         db,
         """
-        SELECT DATE(measured_at) as d, weight, body_fat, visceral_fat
+        SELECT measured_at as d, weight, body_fat, visceral_fat
         FROM weights
         WHERE user_id=:uid AND measured_at >= :s AND measured_at <= :e
         ORDER BY measured_at
@@ -747,7 +786,7 @@ def _build_payload(db: Session, user_id: int) -> dict:
     fat: dict[str, float] = {}
     visceral: dict[str, float] = {}
     for row in w_rows:
-        d = row.d.isoformat() if hasattr(row.d, "isoformat") else str(row.d)
+        d = _local_day(row.d, user_id)
         weight[d] = round(row.weight, 2)
         if row.body_fat:
             fat[d] = round(row.body_fat, 1)
@@ -779,7 +818,7 @@ def _build_payload(db: Session, user_id: int) -> dict:
     act_rows = _rows(
         db,
         """
-        SELECT date, steps, sleep_hours, hrv, stress_level, heart_rate_avg,
+        SELECT date, source, steps, sleep_hours, hrv, stress_level, heart_rate_avg,
                raw_data
         FROM activity_log
         WHERE user_id=:uid AND date >= :s AND date <= :e
@@ -793,6 +832,7 @@ def _build_payload(db: Session, user_id: int) -> dict:
     stress: dict[str, int] = {}
     hrv: dict[str, int] = {}
     rhr: dict[str, int] = {}
+    rhr_kind = "resting"
     steps: dict[str, int] = {}
     body_battery: dict[str, int] = {}
     bp_sys: dict[str, int] = {}
@@ -808,6 +848,9 @@ def _build_payload(db: Session, user_id: int) -> dict:
             hrv[d] = row.hrv
         if row.heart_rate_avg:
             rhr[d] = row.heart_rate_avg
+            _raw = row.raw_data or {}
+            if not (_raw.get("restingHeartRate") or _raw.get("resting_heart_rate") or "garmin" in (row.source or "")):
+                rhr_kind = "mixed"  # часть дней — средний пульс за день, а не пульс покоя
         if row.steps:
             steps[d] = row.steps
 
@@ -818,21 +861,6 @@ def _build_payload(db: Session, user_id: int) -> dict:
             body_battery[d] = int(bb)
 
         # NOTE: blood_pressure is read exclusively from blood_pressure_logs table below.
-
-    # ── HRV-based surrogate Body Battery & Stress (for non-Garmin users) ───────
-    # Only fills in the gaps — if Garmin already provided real values, skip.
-    if hrv and not body_battery:
-        _hrv_vals = sorted(hrv.values())
-        _n = len(_hrv_vals)
-        if _n >= 3:
-            # Personal median = individual baseline (robust to outliers)
-            _baseline = _hrv_vals[_n // 2]
-            for _d, _h in hrv.items():
-                _ratio = _h / _baseline  # 1.0 = exactly at baseline
-                # Body Battery surrogate: 0–100, 50 = baseline, 100 = HRV 1.5× baseline
-                body_battery[_d] = max(0, min(100, round(50 + (_ratio - 1.0) * 100)))
-                # Stress surrogate: inverse — 50 = baseline, 0 = HRV high, 100 = HRV crashed
-                stress[_d] = max(0, min(100, round(50 - (_ratio - 1.0) * 100)))
 
     # ── nutrition ──────────────────────────────────────────────────────────────
     nut_rows = _rows(
@@ -856,58 +884,16 @@ def _build_payload(db: Session, user_id: int) -> dict:
     # Полный плоский список продуктов с датами — для MEDAS-калькулятора (LE8 диета)
     nutrition_items_flat: list[dict] = []
 
-    # Substring-safe keywords (long enough to avoid false positives)
-    _alco_kw_substr = [
-        "виски",
-        "шампан",
-        "коньяк",
-        "водк",
-        "текил",
-        "портвейн",
-        "рислинг",
-        "просекко",
-        "аперол",
-        "мартини",
-        "ликёр",
-        "ликер",
-        "мерло",
-        "каберне",
-        "саперав",
-        "мохито",
-        "глинтвейн",
-        "бренди",
-        "негрон",
-        "джин",  # "джин" safe — no common food false positives
-        "wine",
-        "whisky",
-        "vodka",
-        "champagne",
-    ]
-    # Short words requiring word-boundary matching to avoid false positives:
-    # "ром"  → catches "сыром", "кальмаром", "гарниром", "сахаром" (Russian -ром ending)
-    # "вин"  → catches "свинина", "винегрет" (not wine)
-    # "пив"  → could catch non-alcohol words
-    # Use \bром\w{0,3}\b → catches ром/рома/ромом/рому but NOT кальмаром/сыром
-    _alco_kw_word_re = re.compile(
-        r"\bром\w{0,3}\b"  # ром (rum) and its inflections — NOT сыром/кальмаром
-        r"|\bвин[оаеыу]\b"  # вино/вина/вине/вины/вину — NOT свинина/винегрет
-        r"|\bпив[оа]?\b"  # пиво/пива/пив
-        r"|\bсидр\w{0,3}\b"  # сидр (cider)
-        r"|\bbeer\b"
-        r"|\bgin\b"
-        r"|\brum\b"
-    )
-
     for row in nut_rows:
         d = row.date.isoformat()
         totals = row.totals or {}
         k = int(totals.get("calories") or 0)
         p = float(totals.get("protein") or 0)
-        fg = float(totals.get("fat") or 0)
+        fg = float(totals.get("fats") or totals.get("fat") or 0)
         cr = float(totals.get("carbs") or totals.get("carbohydrates") or 0)
         if k > 0:
             kcal[d] = kcal.get(d, 0) + k
-        if p > 0:
+        if k > 0 or p > 0:  # день без белка — это 0, а не пропуск: иначе среднее завышено
             prot[d] = round(prot.get(d, 0.0) + p, 1)
         if fg > 0:
             fat_g[d] = round(fat_g.get(d, 0.0) + fg, 1)
@@ -919,17 +905,15 @@ def _build_payload(db: Session, user_id: int) -> dict:
             for item in items:
                 if not isinstance(item, dict):
                     continue
-                name_lower = str(item.get("food", "")).lower()
-                is_alco = any(kw in name_lower for kw in _alco_kw_substr) or bool(_alco_kw_word_re.search(name_lower))
-                if is_alco:
+                food_name = _item_name(item).strip()
+                if is_alcohol(food_name):
                     if d not in alco_days:
                         alco_days.append(d)
                     item_kcal = int(item.get("calories") or 0)
                     if item_kcal > 0:
                         alco_kcal[d] = alco_kcal.get(d, 0) + item_kcal
                 # Накапливаем для MEDAS — с датой, чтобы скоринг работал по rolling window
-                food_name = (item.get("food") or item.get("name") or "").strip()
-                grams = float(item.get("amount") or item.get("weight") or 0)
+                grams = _item_weight(item)
                 if food_name and grams > 0:
                     nutrition_items_flat.append({"date": d, "food": food_name, "amount": grams})
 
@@ -969,7 +953,7 @@ def _build_payload(db: Session, user_id: int) -> dict:
     bp_rows = _rows(
         db,
         """
-        SELECT DATE(measured_at)::text as d, systolic, diastolic
+        SELECT measured_at as d, systolic, diastolic
         FROM blood_pressure_logs
         WHERE user_id=:uid AND measured_at >= :s AND measured_at <= :e
         ORDER BY measured_at
@@ -982,9 +966,9 @@ def _build_payload(db: Session, user_id: int) -> dict:
         # Take the last reading of each day (rows ordered by measured_at ASC,
         # so later readings overwrite earlier ones — same behaviour as before)
         if row.systolic:
-            bp_sys[row.d] = row.systolic
+            bp_sys[_local_day(row.d, user_id)] = row.systolic
         if row.diastolic:
-            bp_dia[row.d] = row.diastolic
+            bp_dia[_local_day(row.d, user_id)] = row.diastolic
 
     # ── activities (workouts) ─────────────────────────────────────────────────
     wk_rows = _rows(
@@ -1082,7 +1066,14 @@ def _build_payload(db: Session, user_id: int) -> dict:
     bp_sys_sorted = sorted(bp_sys.items())
     bp_last_str = f"{bp_sys_sorted[-1][1]}/{bp_dia.get(bp_sys_sorted[-1][0], '?')}" if bp_sys_sorted else "—"
 
+    # Белок за последние 7 календарных дней без сегодняшнего незаконченного.
+    _week_days = [(today - timedelta(days=i)).isoformat() for i in range(1, 8)]
+    _prot_week = [prot[d] for d in _week_days if d in prot]
+    _prot_7d_n = len(_prot_week)
+    _prot_7d = round(sum(_prot_week) / _prot_7d_n) if _prot_week else 0
+
     totals = {
+        "rhr_kind": rhr_kind,
         "kcal_avg": _davg(kcal),
         "prot_avg": _davg(prot, 1),
         "sleep_avg": _davg(sleep_h, 1),
@@ -1105,10 +1096,8 @@ def _build_payload(db: Session, user_id: int) -> dict:
         "alco_days_n": len(alco_days),
         "supp_days_n": len(supp_days),
         "kcal_days_n": len(kcal),
-        "prot_target": {"bariatric": 140, "cardiac": 100, "female-cycle": 75, "generic": 80}.get(
-            user.pack_name or "generic", 80
-        ),  # g/day, pack-specific
-        "prot_avg_7d": round(sum(v for _, v in sorted(prot.items())[-7:]) / min(7, max(len(prot), 1))) if prot else 0,
+        "prot_target": prot_target,
+        "prot_avg_7d": _prot_7d,
     }
 
     # ── biomarkers_latest: structured for biotable JS ─────────────────────────
@@ -1281,7 +1270,11 @@ def _build_payload(db: Session, user_id: int) -> dict:
 
     # Age — computed from user.birth_date; falls back to None if not set.
     if user.birth_date:
-        _age_score: int | None = (today - user.birth_date).days // 365
+        _age_score: int | None = (
+            today.year
+            - user.birth_date.year
+            - ((today.month, today.day) < (user.birth_date.month, user.birth_date.day))
+        )
     else:
         _age_score = None
 
@@ -1297,7 +1290,8 @@ def _build_payload(db: Session, user_id: int) -> dict:
         _homa = round(_ins * _glc * 0.04467 * 22.5 / 22.5, 1) if (_ins and _glc) else None
 
     # Testosterone nmol/L → ng/dL  (1 nmol/L = 28.84 ng/dL)
-    _testo_nmol = bv("testosterone")
+    # Ориентир и нормы ниже мужские, для остальных тестостерон в панель не ставим.
+    _testo_nmol = bv("testosterone") if explicit_sex(user.onboarding_data) == "male" else None
     _testo_ngdl = round(_testo_nmol * 28.84) if _testo_nmol is not None else None
 
     # --- Panel 1: Attia Longevity ---
@@ -1309,6 +1303,8 @@ def _build_payload(db: Session, user_id: int) -> dict:
             if target_lo is not None and val < target_lo:
                 return "warn"
         else:
+            if target_lo is not None and val < target_lo:
+                return "warn"
             if target_hi is not None and val > target_hi * 1.1:
                 return "risk"
             if target_hi is not None and val > target_hi:
@@ -1404,9 +1400,7 @@ def _build_payload(db: Session, user_id: int) -> dict:
                 "val": bv("DHEA_S"),
                 "unit": "мкмоль/л",
                 "target": "5–13 мкмоль/л",
-                # Attia 5-13: ниже = адреналовая недостаточность, выше = обычно конституция
-                # или хр. стресс. Для статуса используем верхнюю границу 13 — если выше, warn.
-                "status": _attia_status(bv("DHEA_S"), target_hi=13),
+                "status": _attia_status(bv("DHEA_S"), target_hi=13, target_lo=5),
                 "date": bd("DHEA_S"),
                 "note": (
                     "По возрастной CMD-норме (1.22-9.12) превышение; по Attia (5-13) в норме."
@@ -1418,8 +1412,16 @@ def _build_payload(db: Session, user_id: int) -> dict:
     }
 
     # --- Panel 2: Metabolic Syndrome (NCEP ATP III) ---
-    _bp_avg_sys = round(sum(bp_sys.values()) / len(bp_sys)) if bp_sys else None
-    _bp_avg_dia = round(sum(bp_dia.values()) / len(bp_dia)) if bp_dia else None
+    # Среднее — по всем замерам за то же окно, что на экране «Состояние»; нет свежих — по всему периоду.
+    _bp_all = [(r.d, r.systolic, r.diastolic) for r in bp_rows if r.systolic and r.diastolic]
+    _bp_since = (today - timedelta(days=BP_DAYS - 1)).isoformat()
+    _bp_recent = [r for r in _bp_all if str(r[0]) >= _bp_since]
+    _bp_used = _bp_recent or _bp_all
+    _bp_n = len(_bp_used)
+    _bp_avg_sys = round(sum(r[1] for r in _bp_used) / _bp_n) if _bp_n else None
+    _bp_avg_dia = round(sum(r[2] for r in _bp_used) / _bp_n) if _bp_n else None
+    _bp_note = f"среднее за {BP_DAYS} дней" if _bp_recent else "среднее за период наблюдения"
+    _bp_note += f", замеров: {_bp_n}"
     # Waist — latest measurement from body_measurements table (IDF/NCEP criterion)
     _waist: int | None = _one(
         db,
@@ -1433,6 +1435,18 @@ def _build_payload(db: Session, user_id: int) -> dict:
     _glc2 = bv("glucose")
     _tg_hdl = round(_tg / _hdl, 2) if (_tg and _hdl) else None
 
+    # users.sex по умолчанию male, поэтому берём только указанный человеком пол. Не указан —
+    # критерий решаем лишь там, где мужской и женский порог дают один ответ.
+    _sex = explicit_sex(user.onboarding_data)
+
+    def _by_sex(value, check):
+        if value is None:
+            return None
+        if _sex:
+            return check(value, _sex)
+        male, female = check(value, "male"), check(value, "female")
+        return male if male == female else None
+
     panels_metabolic = {
         "source": "NCEP ATP III 2001",
         "source_url": "https://www.ncbi.nlm.nih.gov/pmc/articles/PMC2654873/",
@@ -1442,9 +1456,9 @@ def _build_payload(db: Session, user_id: int) -> dict:
                 "name": "Окружность талии",
                 "val": _waist,
                 "unit": "см",
-                "threshold": "≤102 см (NCEP) / ≤94 (IDF)",
-                "pass": _waist is not None and _waist <= 102,
-                "note": ("NCEP ✓ / IDF ⚠ (>94 см)" if _waist is not None and _waist > 94 else None),
+                "threshold": {"male": "≤102 см", "female": "≤88 см"}.get(_sex, "≤102 см муж. / ≤88 см жен."),
+                "pass": _by_sex(_waist, lambda v, sex: v <= (102 if sex == "male" else 88)),
+                "note": None,
             },
             {
                 "name": "Триглицериды",
@@ -1452,14 +1466,14 @@ def _build_payload(db: Session, user_id: int) -> dict:
                 "unit": "ммоль/л",
                 "threshold": "<1.7 ммоль/л",
                 "pass": _tg is not None and _tg < 1.7,
-                "note": ("Отличный уровень" if _tg is not None else None),
+                "note": None,
             },
             {
                 "name": "ЛПВП (HDL)",
                 "val": _hdl,
                 "unit": "ммоль/л",
-                "threshold": "≥1.04 ммоль/л",
-                "pass": _hdl is not None and _hdl >= 1.04,
+                "threshold": {"male": "≥1.04 ммоль/л", "female": "≥1.3 ммоль/л"}.get(_sex, "≥1.04 муж. / ≥1.3 жен."),
+                "pass": _by_sex(_hdl, lambda v, sex: v >= (1.04 if sex == "male" else 1.3)),
                 "note": None,
             },
             {
@@ -1468,7 +1482,7 @@ def _build_payload(db: Session, user_id: int) -> dict:
                 "unit": "мм рт.ст.",
                 "threshold": "<130/85 мм рт.ст.",
                 "pass": bool(_bp_avg_sys and _bp_avg_dia and _bp_avg_sys < 130 and _bp_avg_dia < 85),
-                "note": "Среднее за период наблюдения" if _bp_avg_sys is not None else None,
+                "note": _bp_note if _bp_n else None,
             },
             {
                 "name": "Глюкоза натощак",
@@ -1506,7 +1520,7 @@ def _build_payload(db: Session, user_id: int) -> dict:
     _medas_result: dict | None = None
     if _medas_unique_dates >= 7:
         # Достаточно данных для MEDAS
-        _medas_result = compute_medas(_medas_items, n_days=_medas_window_days, skip_wine_rule=True)
+        _medas_result = compute_medas(_medas_items, n_days=_medas_unique_dates, skip_wine_rule=True)
         _diet_score = _medas_result["score_100"]
     elif _kcal_avg_le8 > 0:
         # Fallback на старую упрощённую формулу (мало данных в логе)
@@ -1558,7 +1572,8 @@ def _build_payload(db: Session, user_id: int) -> dict:
         "former_1to5": 50,
         "former_lt1": 25,
         "current": 0,
-    }
+        "occasional": 0,
+    }  # former без срока отказа по шкале AHA не оценить — показываем без баллов
     _smoking_score: int | None = _smoking_score_map.get(_smoking_status)
     _smoking_label_map = {
         "never": "Никогда не курил",
@@ -1566,6 +1581,8 @@ def _build_payload(db: Session, user_id: int) -> dict:
         "former_1to5": "Бросил 1-5 лет назад",
         "former_lt1": "Бросил <1 года назад",
         "current": "Курит сейчас",
+        "occasional": "Курит иногда",
+        "former": "Курение в прошлом, срок отказа не указан",
     }
     _smoking_val = _smoking_label_map.get(_smoking_status, "нет данных")
 
@@ -1711,7 +1728,7 @@ def _build_payload(db: Session, user_id: int) -> dict:
             "score": _sleep_score,
             "val": f"{_sleep_avg_le8} ч/ночь" if _sleep_avg_le8 else "—",
             "target": "7–9 часов",
-            "note": "Garmin sleep tracking",
+            "note": None,
             "date": None,
         },
         "bmi": {
@@ -1739,7 +1756,7 @@ def _build_payload(db: Session, user_id: int) -> dict:
             "score": _bp_score_le8,
             "val": f"{_sbp_le8}/{_dbp_le8} мм рт.ст." if _sbp_le8 is not None else None,
             "target": "<120/80 мм рт.ст.",
-            "note": "среднее за период наблюдения" if _sbp_le8 is not None else None,
+            "note": _bp_note if _bp_n else None,
             "date": None,
         },
     }
@@ -1973,13 +1990,15 @@ def _build_payload(db: Session, user_id: int) -> dict:
     _diabetes = bool((bv("HbA1c") and bv("HbA1c") >= 6.5) or (bv("glucose") and bv("glucose") >= 7.0))
     panels_score2, panels_ascvd = build_cv_risk_panels(
         age=_age_score,
-        sex=user.sex,
+        sex=_sex,
         smoking_status=user.smoking_status,
         sbp_mmhg=_bp_avg_sys,
         tchol_mmolL=bv("cholesterol_total"),
         hdl_mmolL=bv("HDL"),
         diabetes=_diabetes,
     )
+    if bv("HbA1c") is None and bv("glucose") is None:
+        panels_ascvd = None  # без сахара крови нельзя считать, что диабета нет
 
     # Свежая мышечная масса для шапки дашборда (не дублирует панели —
     # просто дополняет плашку «% Жира» в hero-grid). Берём последний замер
@@ -2032,17 +2051,17 @@ def _build_payload(db: Session, user_id: int) -> dict:
 
     # ── 1. КРИТИЧЕСКИЕ (red) — требуют срочного внимания ──
     if _hba1c is not None and _hba1c >= 6.5:
-        _set_hero("HbA1c · Диабет 2 типа", f"{_hba1c}", "%", "цель <5.7 · обсудить с врачом метформин", "r", "hba1c_dm")
+        _set_hero("HbA1c · Высокий", f"{_hba1c}", "%", "цель <5.7 · пересдать и обсудить с врачом", "r", "hba1c_dm")
     elif _apob is not None and _apob >= 1.3:
-        _set_hero("ApoB · Высокий", f"{_apob}", "г/л", "цель <0.9 · обсудить статины с кардиологом", "r", "apob_high")
+        _set_hero("ApoB · Высокий", f"{_apob}", "г/л", "цель <0.9 · обсудить с врачом", "r", "apob_high")
     elif _ldl is not None and _ldl >= 4.0 and _apob is None:
-        _set_hero("LDL · Высокий", f"{_ldl}", "ммоль/л", "цель <3.0 · сдать ApoB и обсудить статины", "r", "ldl_high")
+        _set_hero("LDL · Высокий", f"{_ldl}", "ммоль/л", "цель <3.0 · сдать ApoB, обсудить с врачом", "r", "ldl_high")
     elif _bp_avg_sys is not None and _bp_avg_sys >= 140:
         _set_hero(
-            "АД · Гипертония 2 ст.",
+            "Давление · Высокое",
             f"{round(_bp_avg_sys)}/{round(_bp_avg_dia)}",
             "мм рт.ст.",
-            "обсудить с врачом, цель <130/80",
+            f"{_bp_note} · цель <130/80, обсудить с врачом",
             "r",
             "bp_high",
         )
@@ -2052,7 +2071,7 @@ def _build_payload(db: Session, user_id: int) -> dict:
         )
     # ── 2. ПОГРАНИЧНЫЕ (yellow) — главное в работе ──
     elif _hba1c is not None and _hba1c >= 5.7:
-        _set_hero("HbA1c · Преддиабет", f"{_hba1c}", "%", "цель <5.7 · сладкое ↓, кардио ↑", "y", "hba1c_pre")
+        _set_hero("HbA1c · Выше цели", f"{_hba1c}", "%", "цель <5.7 · сладкое ↓, кардио ↑", "y", "hba1c_pre")
     elif _apob is not None and _apob >= 0.9:
         _set_hero(
             "ApoB · Атерогенные частицы",
@@ -2063,13 +2082,20 @@ def _build_payload(db: Session, user_id: int) -> dict:
             "apob_borderline",
         )
     elif _ldl is not None and _ldl >= 3.0 and _apob is None:
-        _set_hero("LDL · Выше цели", f"{_ldl}", "ммоль/л", "цель <3.0 · диета + Plant Sterols", "y", "ldl_borderline")
+        _set_hero(
+            "LDL · Выше цели",
+            f"{_ldl}",
+            "ммоль/л",
+            "цель <3.0 · меньше жирного мяса, больше клетчатки",
+            "y",
+            "ldl_borderline",
+        )
     elif _bp_avg_sys is not None and _bp_avg_sys >= 130:
         _set_hero(
-            "АД · Гипертония 1 ст.",
+            "Давление · Выше цели",
             f"{round(_bp_avg_sys)}/{round(_bp_avg_dia)}",
             "мм рт.ст.",
-            "цель <120/80 · вес ↓, кардио ↑",
+            f"{_bp_note} · цель <120/80",
             "y",
             "bp_borderline",
         )
@@ -2083,7 +2109,7 @@ def _build_payload(db: Session, user_id: int) -> dict:
             "homa_borderline",
         )
     elif _visc_last is not None and _visc_last >= 10:
-        _set_hero("Висцеральный жир", f"{_visc_last}", "ед.", "цель <10 · похудение работает", "y", "visceral_high")
+        _set_hero("Висцеральный жир", f"{_visc_last}", "ед.", "цель <10", "y", "visceral_high")
     # ── 3. POSITIVE (green) — мотивация ──
     elif _bio_age is not None and _bio_age < _age_score:
         diff = round(_age_score - _bio_age, 1)
@@ -2128,9 +2154,13 @@ def _build_payload(db: Session, user_id: int) -> dict:
         span = crit_hi - opt_hi
         return max(0, round(100 - 100 * (val - opt_hi) / span)) if span > 0 else 50
 
+    def _score_m(*args):
+        """Оценка по мужской норме: для остальных своей нормы нет, поэтому без оценки (#591)."""
+        return _score(*args) if _sex == "male" else None
+
     def _avg_scores(scores):
         s = [x for x in scores if x is not None]
-        return round(sum(s) / len(s)) if s else 0
+        return round(sum(s) / len(s)) if s else None
 
     radar = {
         "Метаболизм": _avg_scores(
@@ -2145,7 +2175,7 @@ def _build_payload(db: Session, user_id: int) -> dict:
                 _score(bv("LDL"), 1.5, 2.6, 0.5, 5.0),
                 _score(bv("ApoB"), 0.5, 0.85, 0.3, 1.7),
                 _score(bv("cholesterol_total"), 3.5, 5.0, 2.5, 7.0),
-                _score(bv("HDL"), 1.2, 2.2, 0.7, 3.0),
+                _score_m(bv("HDL"), 1.2, 2.2, 0.7, 3.0),
             ]
         ),
         "Печень / воспаление": _avg_scores(
@@ -2158,21 +2188,21 @@ def _build_payload(db: Session, user_id: int) -> dict:
         ),
         "Гормоны": _avg_scores(
             [
-                _score(bv("testosterone"), 17, 26, 8, 40),
+                _score_m(bv("testosterone"), 17, 26, 8, 40),
                 _score(bv("TSH"), 0.5, 3.0, 0.1, 7.0),
             ]
         ),
         "Витамины / нутриенты": _avg_scores(
             [
                 _score(bv("vitamin_D"), 40, 80, 10, 150),
-                _score(bv("ferritin"), 40, 150, 10, 400),
+                _score_m(bv("ferritin"), 40, 150, 10, 400),
             ]
         ),
         "Почки / простата": _avg_scores(
             [
-                _score(bv("creatinine"), 60, 100, 40, 140),
-                _score(bv("uric_acid"), 200, 360, 100, 550),
-                _score(bv("PSA_total"), 0, 2.0, 0, 4.5),
+                _score_m(bv("creatinine"), 60, 100, 40, 140),
+                _score_m(bv("uric_acid"), 200, 360, 100, 550),
+                _score_m(bv("PSA_total"), 0, 2.0, 0, 4.5),
             ]
         ),
     }
@@ -2193,8 +2223,9 @@ def _build_payload(db: Session, user_id: int) -> dict:
     if _sleep_score is not None:
         radar["Сон"] = _sleep_score
 
-    # Для систем без данных — None → убираем из подсчёта overall
-    radar_vals = [v for v in radar.values() if v > 0]
+    # None — данных нет, такую ось убираем. Честный ноль (всё вне нормы) остаётся и снижает итог.
+    radar = {k: v for k, v in radar.items() if v is not None}
+    radar_vals = list(radar.values())
     overall_score = round(sum(radar_vals) / len(radar_vals)) if radar_vals else 0
 
     # ── chronic-conditions cap: lower ceiling based on pack ─────────────────
@@ -2218,14 +2249,11 @@ def _build_payload(db: Session, user_id: int) -> dict:
     # Tier 0 — warnings (shown before any positive achievements)
     _ach_warn: list[tuple] = []
 
-    # Protein: 7-day average vs target (~140g = lean_mass * 2.5)
+    # Protein: 7-day average vs target
     if prot:
-        _recent_prot = [v for k, v in sorted(prot.items())[-7:]]
-        _prot_avg_7d = round(sum(_recent_prot) / len(_recent_prot)) if _recent_prot else 0
-        _prot_target = {"bariatric": 140, "cardiac": 100, "female-cycle": 75, "generic": 80}.get(
-            user.pack_name or "generic", 80
-        )  # pack-specific
-        if _prot_avg_7d < round(_prot_target * 0.85):  # <119g — consistently below target
+        _prot_avg_7d = _prot_7d
+        _prot_target = prot_target
+        if _prot_7d_n >= 3 and _prot_avg_7d < round(_prot_target * 0.85):  # consistently below target
             _ach_warn.append(
                 (
                     "⚠️",
@@ -2244,7 +2272,7 @@ def _build_payload(db: Session, user_id: int) -> dict:
                 (
                     "🏃",
                     f"Нет тренировок {_days_no_workout} дней",
-                    "CrossFit или домашняя тренировка до отказа",
+                    "Подойдёт и короткая прогулка",
                     True,
                 )
             )
@@ -2274,34 +2302,37 @@ def _build_payload(db: Session, user_id: int) -> dict:
     hba1c = bv("HbA1c")
     if hba1c and hba1c < 5.7:
         sub = _ach_subtitle_with_history("HbA1c", hba1c, "%", 5.7, "преддиабет", lower_is_better=True)
-        _ach_t1.append(("🎯", "Нет преддиабета", sub))
+        _ach_t1.append(("🎯", "HbA1c в норме", sub))
     vd = bv("vitamin_D")
     if vd and vd >= 50:
         _ach_t1.append(("☀️", "Витамин D в оптимуме", f"{vd} нг/мл — цель достигнута"))
     elif vd and vd >= 30:
         _ach_t1.append(("🌤️", "Витамин D почти в норме", f"{vd} нг/мл — цель 50+ нг/мл"))
     ldl = bv("LDL")
-    if ldl and ldl <= 3.1:
+    if ldl and ldl <= 3.0:
         # Показать прогресс: было 3.9 в 2025-01 → стало 3.1
         ldl_record = biomarkers.get("LDL") or {}
         peak = ldl_record.get("peak_max")
+        _ldl_low = ldl_record.get("peak_min") or {}
+        _ldl_is_min = ldl_record.get("n_history", 1) >= 2 and ldl <= _ldl_low.get("value", 0)
         if peak and peak.get("value", 0) > ldl * 1.05:
             sub = f"было {peak['value']} ммоль/л в {peak['date'][:4]} → стало {ldl} ({bd('LDL')})"
         else:
             sub = f"{ldl} ммоль/л ({bd('LDL')})"
-        _ach_t1.append(("❤️", "ЛПНП — исторический минимум", sub))
+        _ach_t1.append(("❤️", "ЛПНП — твой минимум" if _ldl_is_min else "ЛПНП в цели", sub))
 
     # Tier 2 — body composition changes
     _ach_t2: list[tuple] = []
     if stats_weight.get("delta"):
         delta_w = stats_weight["delta"]
         lost = abs(delta_w)
+        _weight_days = (date.fromisoformat(max(weight)) - date.fromisoformat(min(weight))).days
         for kg in [10, 7, 5, 3, 1]:
             if lost >= kg and delta_w < 0:
                 _ach_t2.append(
                     (
                         "🔥",
-                        f"−{round(lost, 1)} кг за {total_days} дн",
+                        f"−{round(lost, 1)} кг за {_weight_days} дн",
                         f"{stats_weight['first']} → {stats_weight['last']} кг",
                     )
                 )
@@ -2531,16 +2562,6 @@ def _build_payload(db: Session, user_id: int) -> dict:
                     v.get("val") is not None for v in biomarkers_latest.values()
                 ),
                 "has_nutrition": bool(kcal),  # Botkin_md_bot in use
-                # True when BB/stress are computed from HRV (not real Garmin data).
-                # Template uses this to show "HRV Readiness" / "HRV Stress" labels.
-                "hrv_surrogate": bool(
-                    hrv
-                    and not any(
-                        raw.get("bodyBatteryHighestValue") or raw.get("bodyBatteryAtWakeTime")
-                        for row in act_rows
-                        for raw in [row.raw_data or {}]
-                    )
-                ),
             },
         },
         "weight": weight,
@@ -2574,6 +2595,7 @@ def _build_payload(db: Session, user_id: int) -> dict:
         # ── computed ──────────────────────────────────────────────────────────
         "totals": totals,
         "biomarkers_latest": biomarkers_latest,
+        "male_norms": _sex == "male",
         "stale_reminders": stale_reminders,
         "panels_data": panels_data,
         "radar": radar,

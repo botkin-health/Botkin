@@ -35,7 +35,7 @@ from bot_token import resolve_bot_token
 from core.health.quiz_tdee import mifflin_bmr
 from core.reminders.onboarding_nudge import LAST_ANSWER_KEY
 from database import SessionLocal
-from database.models import User, UserSettings, Weight, log_event
+from database.models import NutritionLog, User, UserSettings, Weight, log_event
 
 logger = logging.getLogger(__name__)
 
@@ -421,12 +421,15 @@ async def handle_setup_command(payload: dict) -> bool:
         if not missing:
             await send_message(
                 chat_id,
-                "✅ Профиль уже заполнен полностью. Если хочешь поменять отдельные значения — напиши, какое поле.",
+                "✅ Профиль уже заполнен полностью. Поменять что-то можно в /profile.",
             )
             return True
 
         # Resume from first missing step
-        user.onboarding_step = missing[0]
+        # Анкета спросит только эти шаги (_advance), а не всё после первого пропуска.
+        queue = [LEGACY_STEP_MAP.get(m, m) for m in missing]
+        user.onboarding_step = queue[0]
+        user.onboarding_data = {**(user.onboarding_data or {}), SETUP_QUEUE_KEY: queue}
         db.commit()
         await send_message(
             chat_id,
@@ -517,6 +520,28 @@ async def _send_greeting(chat_id: int, user: "User") -> None:
     )
 
 
+SETUP_QUEUE_KEY = "setup_queue"
+
+
+async def _advance(user, data: dict, chat_id: int, db, step: str) -> None:
+    """Сохранить ответ и задать следующий вопрос; после /setup — только из пропущенных."""
+    queue = data.pop(SETUP_QUEUE_KEY, None)
+    if queue is not None:
+        queue = queue[1:]
+        step = queue[0] if queue else "done"
+        if queue:
+            data[SETUP_QUEUE_KEY] = queue
+    user.onboarding_step = step
+    user.onboarding_data = data
+    db.commit()
+    if step == "done":
+        await send_message(
+            chat_id, "✅ Готово, профиль заполнен. Норма на сегодня: /day", reply_markup={"remove_keyboard": True}
+        )
+        return
+    await _ask(chat_id, step)
+
+
 async def _run_step(user: User, text: str, chat_id: int, db, prompt_only: bool = False) -> None:
     """Execute one step of the wizard. If prompt_only=True, only re-prompts the question."""
     step = user.onboarding_step or "goal"
@@ -547,10 +572,7 @@ async def _run_step(user: User, text: str, chat_id: int, db, prompt_only: bool =
         data["goal"] = goal_label
         data["goal_pct"] = goal_pct
         _ensure_user_settings(db, user.telegram_id, calorie_goal_pct=goal_pct)
-        user.onboarding_step = "sex"
-        user.onboarding_data = data
-        db.commit()
-        await _ask(chat_id, "sex")
+        await _advance(user, data, chat_id, db, "sex")
         return
 
     # ── Пол · 2/7 ────────────────────────────────────────────────
@@ -568,10 +590,7 @@ async def _run_step(user: User, text: str, chat_id: int, db, prompt_only: bool =
             return
         user.sex = sex
         data["sex"] = sex
-        user.onboarding_step = "age"
-        user.onboarding_data = data
-        db.commit()
-        await _ask(chat_id, "age")
+        await _advance(user, data, chat_id, db, "age")
         return
 
     # ── Возраст · 3/7 ────────────────────────────────────────────
@@ -590,10 +609,7 @@ async def _run_step(user: User, text: str, chat_id: int, db, prompt_only: bool =
         from datetime import date as _date
 
         user.birth_date = _date(_date.today().year - age, 1, 1)  # приблизительно, ±1 год
-        user.onboarding_step = "height"
-        user.onboarding_data = data
-        db.commit()
-        await _ask(chat_id, "height")
+        await _advance(user, data, chat_id, db, "height")
         return
 
     # ── Рост · 4/7 ───────────────────────────────────────────────
@@ -610,10 +626,7 @@ async def _run_step(user: User, text: str, chat_id: int, db, prompt_only: bool =
             return
         user.height_cm = h
         data["height_cm"] = h
-        user.onboarding_step = "weight"
-        user.onboarding_data = data
-        db.commit()
-        await _ask(chat_id, "weight")
+        await _advance(user, data, chat_id, db, "weight")
         return
 
     # ── Вес · 5/7 ────────────────────────────────────────────────
@@ -648,10 +661,7 @@ async def _run_step(user: User, text: str, chat_id: int, db, prompt_only: bool =
                 db.add(weight_entry)
             except Exception as e:
                 logger.warning(f"Could not save Weight for {user.telegram_id}: {e}")
-        user.onboarding_step = "activity"
-        user.onboarding_data = data
-        db.commit()
-        await _ask(chat_id, "activity")
+        await _advance(user, data, chat_id, db, "activity")
         return
 
     # ── Активность · 6/7 ─────────────────────────────────────────
@@ -667,10 +677,7 @@ async def _run_step(user: User, text: str, chat_id: int, db, prompt_only: bool =
         data["activity_level"] = level
         data["activity_multiplier"] = mult
         _ensure_user_settings(db, user.telegram_id, activity_level=level)
-        user.onboarding_step = "smoking"
-        user.onboarding_data = data
-        db.commit()
-        await _ask(chat_id, "smoking")
+        await _advance(user, data, chat_id, db, "smoking")
         return
 
     # ── Курение · 7/7 → норма и просьба о еде (влияет на PhenoAge) ──
@@ -684,6 +691,9 @@ async def _run_step(user: User, text: str, chat_id: int, db, prompt_only: bool =
             return
         user.smoking_status = sm
         data["smoking"] = sm
+        if SETUP_QUEUE_KEY in data:
+            await _advance(user, data, chat_id, db, "done")
+            return
         log_event(
             db,
             user_id=user.telegram_id,
@@ -758,7 +768,8 @@ async def _finish_onboarding(user, db, chat_id: int) -> None:
         user.health_token = f"hvt_{user.telegram_id}_{secrets.token_hex(16)}"
     if not user.share_token:
         user.share_token = str(uuid.uuid4()).replace("-", "")[:32]
-    data["first_food_pending"] = True
+    if not db.query(NutritionLog.id).filter_by(user_id=user.telegram_id).first():
+        data["first_food_pending"] = True
     user.onboarding_step = "done"
     user.onboarding_data = data
     db.commit()

@@ -337,8 +337,8 @@ async def cmd_sync(message: Message, command: CommandObject, user_id: int):
     # MVP: только admin
     if not is_admin(user_id):
         await message.answer(
-            "🔒 Команда `/sync` пока доступна только админу.\n"
-            "Когда введём per-user креды для Garmin/Zepp — открою всем.",
+            "Данные с часов и телефона приходят сами, запускать ничего не нужно. "
+            "Что подключено, покажет /my\\_connections",
             parse_mode="Markdown",
         )
         return

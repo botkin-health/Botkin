@@ -39,6 +39,12 @@ class WeekCallback(CallbackData, prefix="week"):
     action: str  # "yes" | "no" | "review"
 
 
+class WeekSummaryCallback(CallbackData, prefix="wsum"):
+    """Кнопки воскресного итога недели (handlers/week.py)."""
+
+    action: str  # "off" | "on"
+
+
 class PlanCloseCallback(CallbackData, prefix="plan"):
     """Кнопки вечернего вопроса «план на сегодня доеден целиком?» (#407)."""
 

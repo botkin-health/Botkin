@@ -81,6 +81,7 @@ router = Router()
 
 from handlers.callbacks import MealConfirmationCallback, SupplementConfirmationCallback, WeightConfirmationCallback
 from handlers.first_food import record_first_food, record_food_card_shown
+from core.vision.image_convert import needs_jpeg, to_jpeg
 from handlers.meal_preview import CONFIRM_HINT
 from webhook.nutrition_slots import SLOTS, slot_center_time, slot_from_time, slot_label_ru
 
@@ -375,7 +376,7 @@ async def process_photos_list(
                 _remember_card(user_state, "supplement_cards", processing_msg.message_id, items)
 
                 await processing_msg.edit_text(
-                    f"💊 <b>Распознал добавки:</b>\n{items_list}\n\nЗаписать как приём сейчас?\n\n{CONFIRM_HINT}",
+                    f"💊 <b>Распознал добавки:</b>\n{items_list}\n\nЗаписать как приём сейчас?\n\n👉 Нажми «Записать как приём», иначе запись не попадёт в журнал.",
                     parse_mode="HTML",
                     reply_markup=s_builder.as_markup(),
                 )
@@ -801,7 +802,7 @@ async def process_photos_list(
             prompt_text = (
                 "📎 Фото получил, но не распознал еду.\n\n"
                 "Если это <b>анализы, документ или медданные</b> — "
-                "напиши текстом что хочешь узнать, и я разберу результаты.\n\n"
+                "пришли фото ещё раз и напиши вопрос в подписи к нему.\n\n"
                 "Если это <b>еда</b> — пришли фото ещё раз с подписью "
                 "(название блюда, компоненты, вес)."
             )
@@ -1241,6 +1242,12 @@ async def handle_document_image(message: Message, album: list = None, state: FSM
                 # Сканированный PDF — конвертируем в изображения для vision-пайплайна
                 pages = _pdf_to_images(pdf_path)
                 photo_paths.extend(pages)
+                total_pages = _pdf_page_count(pdf_path)
+                if pages and total_pages > len(pages):
+                    await message.answer(
+                        f"📄 Это скан на {total_pages} стр., читаю первые {len(pages)}. "
+                        "Если это анализы, отправь /doc и пришли файл ещё раз: так прочитаю до 10 страниц."
+                    )
                 await processing_msg.delete()
             continue
 
@@ -1337,6 +1344,17 @@ def _extract_pdf_text(pdf_path: Path, max_pages: int = 10) -> str:
     return "\n".join(_extract_pdf_pages(pdf_path, max_pages)).strip()
 
 
+def _pdf_page_count(pdf_path: Path) -> int:
+    try:
+        import fitz  # PyMuPDF
+
+        with fitz.open(str(pdf_path)) as doc:
+            return len(doc)
+    except Exception:
+        logging.getLogger(__name__).exception("не удалось посчитать страницы PDF")
+        return 0
+
+
 def _pdf_to_images(pdf_path: Path, max_pages: int = 3) -> list[Path]:
     """Конвертирует первые max_pages страниц PDF в PNG через PyMuPDF."""
     try:
@@ -1380,6 +1398,12 @@ async def save_document_as_image(message: Message, file_id: str, file_name: str 
         # Сохраняем документ как изображение
         photo_path = media_dir / f"{file_id}{ext}"
         await message.bot.download_file(file.file_path, photo_path)
+        if needs_jpeg(ext):
+            # Модели читают снимки как JPEG, а айфон файлом отдаёт HEIC.
+            jpeg_path = photo_path.with_suffix(".jpg")
+            jpeg_path.write_bytes(to_jpeg(photo_path.read_bytes()))
+            photo_path.unlink()
+            photo_path = jpeg_path
 
         return photo_path
     except Exception as e:
@@ -2499,13 +2523,13 @@ async def _process_meal_confirmation(callback: CallbackQuery, callback_data: Mea
             # Коллбэк уже отвечен вверху — ошибку показываем через edit сообщения
             await safe_edit_text(
                 callback.message,
-                "❌ Не удалось сохранить приём пищи. Попробуйте ещё раз.",
+                "❌ Не удалось сохранить приём пищи. Попробуй ещё раз.",
                 parse_mode="HTML",
             )
             logger.error("Ошибка при сохранении в save_meal_to_db")
     else:
         # Не сохраняем
-        cancel_text = callback.message.text + "\n\n❌ Не сохранено"
+        cancel_text = _card_text(callback) + "\n\n❌ Не сохранено"
         await callback.answer("❌ Не сохранено", show_alert=False)
         await safe_edit_text(callback.message, cancel_text, parse_mode="HTML")
 
@@ -2552,21 +2576,25 @@ async def handle_weight_confirmation(callback: CallbackQuery, callback_data: Wei
             if save_weight_to_db(wd, user_id=telegram_user_id):
                 saved_count += 1
 
-        await callback.answer(f"✅ Сохранено {saved_count} записей", show_alert=False)
+        await callback.answer(f"✅ Сохранено записей: {saved_count}", show_alert=False)
         await safe_edit_text(
             callback.message,
-            callback.message.text.replace(
-                "Сохранить запись в журнал?", f"\n✅ <b>Сохранено {saved_count} записей!</b>"
-            ),
+            _card_text(callback).replace("Сохранить запись в журнал?", f"\n✅ <b>Сохранено записей: {saved_count}</b>"),
             parse_mode="HTML",
         )
     else:
         await callback.answer("❌ Отменено", show_alert=False)
         await safe_edit_text(
             callback.message,
-            callback.message.text.replace("Сохранить запись в журнал?", "\n❌ <b>Сохранение отменено</b>"),
+            _card_text(callback).replace("Сохранить запись в журнал?", "\n❌ <b>Сохранение отменено</b>"),
             parse_mode="HTML",
         )
+
+
+def _card_text(callback: CallbackQuery) -> str:
+    """Текст карточки без просьбы нажать кнопку: кнопок после ответа уже нет."""
+    lines = (callback.message.text or "").split("\n")
+    return html.escape("\n".join(x for x in lines if not x.startswith("👉 Нажми")).rstrip())
 
 
 @router.callback_query(SupplementConfirmationCallback.filter())
@@ -2592,7 +2620,7 @@ async def handle_supplement_confirmation(callback: CallbackQuery, callback_data:
         await callback.answer("✅ Записано" if saved else "⚠️ Ошибка", show_alert=False)
         await safe_edit_text(
             callback.message,
-            callback.message.text.replace("Записать как приём сейчас?", status_text),
+            _card_text(callback).replace("Записать как приём сейчас?", status_text),
             parse_mode="HTML",
         )
         logger.info(f"Supplements confirmed by user {telegram_user_id}: {items}")
@@ -2600,6 +2628,6 @@ async def handle_supplement_confirmation(callback: CallbackQuery, callback_data:
         await callback.answer("Окей", show_alert=False)
         await safe_edit_text(
             callback.message,
-            callback.message.text.replace("Записать как приём сейчас?", "❌ <b>Не записано</b>"),
+            _card_text(callback).replace("Записать как приём сейчас?", "❌ <b>Не записано</b>"),
             parse_mode="HTML",
         )

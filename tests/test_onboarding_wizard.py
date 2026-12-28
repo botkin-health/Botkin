@@ -118,7 +118,8 @@ async def test_persona_choice_finishes_and_sets_demo_flag(MockSession, mock_send
     db = MagicMock()
     MockSession.return_value = db
     user = _mk_user("persona", {"goal": "Похудеть", "name": "Игорь"}, first_name="Игорь")
-    db.query.return_value.filter_by.return_value.first.return_value = user
+    # Первый запрос — человек, второй — есть ли у него записи еды.
+    db.query.return_value.filter_by.return_value.first.side_effect = [user, None]
     from handlers.onboarding import process_onboarding_message
 
     await process_onboarding_message(
