@@ -111,7 +111,7 @@
 | `agent_tools/` (пакет, 19 модулей) | **~40 endpoints** `/api/agent/*` для BotkinClaw и MCP-коннектора — JWT+RLS изоляция по `user_id`. Категории: nutrition (`log_meal_text`, `edit_meal`, `adjust_meal_items`, `recent_meals`, `meal_context`), supplements (`log_supplement`, `edit_supplement_log` — правка/удаление записанного приёма), BP, body composition (`log_body_composition`), CGM/глюкоза (`recent_glucose`, `glucose_stats`), биомаркеры/KB (`recent_biomarkers`, `phenoage`, `kb_value`), профиль/настройки, отчёты (`doctor_report`, `render_report`, `render_chart`), фидбек, и единственный public endpoint `POST /exchange_pat_for_jwt` (PAT → JWT для MCP). Подробности — `04_workflows.md` и ADR-0006. |
 | `jwt_auth.py` | `get_agent_user()` / `require_agent_scope("rw"/"ro")` — валидация агентского JWT (per-user `jwt_secret`), выставление RLS-переменной `app.user_id` (`SET LOCAL`). |
 | `rate_limit.py` | `SlidingWindowRateLimiter` (in-process, per-IP) — используется на `/exchange_pat_for_jwt` (10 req/мин). |
-| `nutrition_api.py` | Endpoints мини-аппа для дневника еды: GET `/api/day`, POST/PATCH/DELETE `/api/meal/item`, PATCH/DELETE `/api/meal`, GET `/api/favorites`. |
+| `nutrition_api.py` | Endpoints мини-аппа для дневника еды: GET `/api/day`, POST `/api/meal/estimate` (текст → КБЖУ, без записи), POST `/api/meal/items` (записать показанное), PATCH/DELETE `/api/meal/item`, PATCH/DELETE `/api/meal`, GET `/api/favorites`. |
 | `supplements_api.py` | Endpoints для daily-log таба добавок: GET `/api/supplements/day`, POST/DELETE `/api/supplements/take`. |
 | `nutrition_goals.py` | `compute_goals()` — БЖУ-цели на день из настроек+Garmin. |
 | `nutrition_slots.py` | Маппинг `meal_time` → slot (breakfast/lunch/snack/dinner). |

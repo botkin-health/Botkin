@@ -43,11 +43,20 @@
       return request(`/api/day?date=${encodeURIComponent(dateISO)}`);
     },
 
-    // POST /api/meal/item  {date, slot, name, weight, source?}
-    addItem({ date, slot, name, weight, source = 'manual' }) {
-      return request('/api/meal/item', {
+    // POST /api/meal/estimate  {text} → {items} (только расчёт, ничего не пишет)
+    estimateMeal(text) {
+      return request('/api/meal/estimate', {
         method: 'POST',
-        body: JSON.stringify({ date, slot, name, weight, source }),
+        body: JSON.stringify({ text }),
+      });
+    },
+
+    // POST /api/meal/items  {date, slot, items:[{name, weight, kcal, p, f, c, fib}],
+    //                        meal_id?, meal_name?, meal_time?, status?}
+    addItems(payload) {
+      return request('/api/meal/items', {
+        method: 'POST',
+        body: JSON.stringify(payload),
       });
     },
 

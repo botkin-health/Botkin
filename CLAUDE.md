@@ -46,7 +46,7 @@ FAMILY_HEALTH = Path.home() / "Library/CloudStorage/GoogleDrive-lyskovsky@gmail.
 ⚠️ **ВНИМАНИЕ — миграция бота (12.05.2026):**
 - **Активный бот:** `@Botkin_md_bot` (display name «Botkin», bot_id 8739688481)
 - **Прямая ссылка для пользователей:** **t.me/Botkin_md_bot**
-- **Старый бот `@HealthVault_bot`** (bot_id 8500310863) — архив, webhook удалён. Истории чатов у юзеров сохраняются, но новые сообщения не обрабатываются.
+- **Старый бот `@HealthVault_bot`** удалён в BotFather 29.12.2026. ⚠️ Контейнер `healthvault_bot` на сервере — это действующий прод `@Botkin_md_bot`, не старый бот.
 
 `@NutriLogBot` БЕЗ префикса — это **чужой украинский бот-двойник**, не наш. Не давать пользователям ссылку `t.me/NutriLogBot`.
 

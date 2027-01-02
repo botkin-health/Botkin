@@ -4,19 +4,22 @@ All endpoints require a valid Telegram WebApp initData in `Authorization: tma <i
 User scope is enforced by extracting user_id from verified initData.
 """
 
+import asyncio
+import logging
 from datetime import date as date_type
-from typing import Optional
+from datetime import time as time_type
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import update as sa_update
+from sqlalchemy.exc import IntegrityError
 
 from database import SessionLocal
 from database.models import NutritionLog
 from database.crud import (
     create_nutrition_log,
-    find_meal_for_slot,
     get_activity_by_date,
+    get_nutrition_log_by_key,
     get_nutrition_logs_by_date,
     get_nutrition_totals_by_date,
     update_nutrition_item_weight,
@@ -30,14 +33,18 @@ from core.health.garmin_data import sync_today_garmin
 from webhook.tg_auth import get_tg_user
 from webhook.nutrition_slots import SLOTS, slot_center_time, slot_from_meal, slot_label_ru
 from webhook.nutrition_goals import compute_goals
-from core.food.nutrition import process_meal_description
+from core.food.nutrition import process_llm_food_data
 from core.food.fiber_table import enrich_items_with_fiber, meal_fiber
-from helpers.db_save import normalize_item_to_canonical
+from core.llm_budget import check_llm_allowed
+from helpers.db_save import MAX_SAME_MEAL_ROWS, MEAL_NAME_MAX_LEN, normalize_item_to_canonical
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
 def _item_to_wire(idx: int, it: dict) -> dict:
+    # drinks (алкоголь) и note отдаём, только если есть: приложение вернёт их при сохранении.
+    extra = {k: it[k] for k in ("drinks", "note") if it.get(k)}
     return {
         "idx": idx,
         "name": it.get("product") or it.get("name") or it.get("food") or "",
@@ -47,6 +54,7 @@ def _item_to_wire(idx: int, it: dict) -> dict:
         "f": round(float(it.get("fats") or 0), 1),
         "c": round(float(it.get("carbs") or 0), 1),
         "fib": int(round(float(it.get("fiber") or 0))),
+        **extra,
     }
 
 
@@ -141,28 +149,6 @@ async def get_day(
     }
 
 
-class AddItemPayload(BaseModel):
-    date: str
-    slot: str
-    name: str = Field(..., min_length=1, max_length=255)
-    weight: float = Field(..., gt=0, le=5000)
-    source: str = "manual"
-
-
-def _scale_to_weight(base: dict, base_w: float, target_w: float) -> dict:
-    """Scale macros from `base` (at `base_w` g) to `target_w` g."""
-    factor = 1.0 if base_w <= 0 else target_w / base_w
-    return {
-        "product": base.get("product") or base.get("name") or "",
-        "weight_g": round(target_w, 1),
-        "calories": round(float(base.get("calories") or 0) * factor, 1),
-        "protein": round(float(base.get("protein") or 0) * factor, 1),
-        "fats": round(float(base.get("fats") or 0) * factor, 1),
-        "carbs": round(float(base.get("carbs") or 0) * factor, 1),
-        "fiber": round(float(base.get("fiber") or 0) * factor, 1),
-    }
-
-
 def _recompute_totals(items: list) -> dict:
     out = {"calories": 0.0, "protein": 0.0, "fats": 0.0, "carbs": 0.0, "fiber": 0.0}
     for it in items:
@@ -171,92 +157,189 @@ def _recompute_totals(items: list) -> dict:
     return {k: round(v, 1) for k, v in out.items()}
 
 
-@router.post("/api/meal/item", status_code=201)
-async def add_meal_item(
-    payload: AddItemPayload,
-    tg_user: dict = Depends(get_tg_user),
-):
+class EstimatePayload(BaseModel):
+    text: str = Field(..., min_length=1, max_length=1000)
+
+
+NOT_FOOD = "Не понял, что это за еда. Напиши проще, например: «борщ 300 г и кусок хлеба»."
+ESTIMATE_FAILED = "Не получилось посчитать. Попробуй ещё раз через минуту, текст сохранился."
+
+
+def _estimate_items(text: str, user_id: int) -> list[dict]:
+    """Свободный текст → позиции с весом и КБЖУ, тем же разбором, что и в чате. Ничего не сохраняет."""
+    from core.food.verified_products import match_and_apply_verified_products
+    from core.llm.router import analyze_message
+
+    try:
+        answer = analyze_message(text=text, user_id=user_id)
+    except Exception:
+        logger.exception("meal estimate: router failed")
+        answer = None
+    if not answer:
+        raise HTTPException(status_code=502, detail=ESTIMATE_FAILED)
+
+    data = answer.get("data") or {}
+    # «Курица, а ещё рис» роутер может вернуть двумя приёмами — приём пользователь уже выбрал сам.
+    if answer.get("type") == "multi_food":
+        meals = data.get("meals") or []
+    elif answer.get("type") == "food":
+        meals = [data]
+    else:
+        raise HTTPException(status_code=422, detail=NOT_FOOD)
+
+    items: list[dict] = []
+    try:
+        for meal in meals:
+            meal_items, totals = process_llm_food_data(
+                {"type": "food", "data": meal}, text, anchor_stated_total=len(meals) == 1
+            )
+            if len(meal_items) == 1:
+                # У одного продукта итог точнее позиции: в нём этикетка или число из текста.
+                for key in ("calories", "protein", "fats", "carbs"):
+                    if totals.get(key) is not None:
+                        meal_items[0][key] = totals[key]
+            items.extend(meal_items)
+    except Exception:
+        logger.exception("meal estimate: processing failed")
+        raise HTTPException(status_code=502, detail=ESTIMATE_FAILED)
+    if not items:
+        raise HTTPException(status_code=422, detail=NOT_FOOD)
+
+    try:
+        match_and_apply_verified_products(items, user_id)
+    except Exception as e:
+        logger.warning("verified_products match failed, keeping LLM estimates: %s", e)
+    return enrich_items_with_fiber(items)
+
+
+@router.post("/api/meal/estimate")
+async def estimate_meal(payload: EstimatePayload, tg_user: dict = Depends(get_tg_user)):
+    """Оценить еду по тексту, чтобы человек увидел и поправил её до сохранения."""
+    user_id = tg_user.get("id")
+    if not user_id:
+        raise HTTPException(status_code=400, detail="No user id in initData")
+    text = payload.text.strip()
+    if not text:
+        raise HTTPException(status_code=422, detail=NOT_FOOD)
+    verdict = await asyncio.to_thread(check_llm_allowed, int(user_id))
+    if not verdict.allowed:
+        raise HTTPException(status_code=429, detail=verdict.user_message)
+    items = await asyncio.to_thread(_estimate_items, text, int(user_id))
+    return {"items": [_item_to_wire(i, it) for i, it in enumerate(items)]}
+
+
+class NewItem(BaseModel):
+    name: str = Field(..., min_length=1, max_length=255)
+    weight: float = Field(..., ge=0, le=5000)  # 0 — у старых записей, когда их возвращают
+    kcal: float = Field(..., ge=0, le=20000)
+    p: float = Field(0, ge=0, le=5000)
+    f: float = Field(0, ge=0, le=5000)
+    c: float = Field(0, ge=0, le=5000)
+    fib: float = Field(0, ge=0, le=5000)
+    drinks: Optional[float] = Field(None, ge=0, le=100)
+    note: Optional[str] = Field(None, max_length=1000)
+
+
+class AddItemsPayload(BaseModel):
+    date: str
+    slot: str
+    items: list[NewItem] = Field(..., min_length=1, max_length=40)
+    # Возврат удалённого: в ту же запись, а если она исчезла — с прежними названием и временем.
+    meal_id: Optional[int] = None
+    meal_name: Optional[str] = Field(None, max_length=255)
+    meal_time: Optional[str] = None
+    status: Literal["eaten", "plan"] = "eaten"
+
+
+def _append_items(db, meal_id: int, user_id: int, items: list[dict]) -> bool:
+    """Дописать позиции в запись под блокировкой строки. False — записи уже нет."""
+    row = (
+        db.query(NutritionLog)
+        .filter(NutritionLog.id == meal_id, NutritionLog.user_id == user_id)
+        .populate_existing()
+        .with_for_update()
+        .first()
+    )
+    if row is None:
+        db.rollback()
+        return False
+    # Прибавляем к сохранённому итогу, а не пересчитываем: у старых записей он точнее состава.
+    totals = dict(row.totals or {})
+    for key in ("calories", "protein", "fats", "carbs", "fiber"):
+        totals[key] = round(float(totals.get(key) or 0) + sum(float(it[key]) for it in items), 1)
+    row.items = [*(row.items or []), *items]
+    row.totals = totals
+    db.commit()
+    return True
+
+
+@router.post("/api/meal/items", status_code=201)
+async def add_meal_items(payload: AddItemsPayload, tg_user: dict = Depends(get_tg_user)):
+    """Записать в приём позиции, которые человек видел на экране: КБЖУ не пересчитываются."""
     if payload.slot not in SLOTS:
         raise HTTPException(status_code=400, detail=f"Invalid slot {payload.slot!r}. Must be one of {SLOTS}.")
     try:
         for_date = date_type.fromisoformat(payload.date)
+        meal_time = time_type.fromisoformat(payload.meal_time) if payload.meal_time else slot_center_time(payload.slot)
     except ValueError:
-        raise HTTPException(status_code=400, detail=f"Invalid date {payload.date!r}, use YYYY-MM-DD")
-
+        raise HTTPException(status_code=400, detail="date must be YYYY-MM-DD, meal_time HH:MM")
     user_id = tg_user.get("id")
     if not user_id:
         raise HTTPException(status_code=400, detail="No user id in initData")
 
-    try:
-        items_parsed, _totals = process_meal_description(payload.name)
-    except Exception:
-        items_parsed = [
+    items = [
+        normalize_item_to_canonical(
             {
-                "product": payload.name,
-                "weight_g": payload.weight,
-                "calories": 0,
-                "protein": 0,
-                "fats": 0,
-                "carbs": 0,
-                "fiber": 0,
+                "name": it.name.strip() or it.name,
+                "weight_g": round(it.weight, 1),
+                "calories": it.kcal,
+                "protein": it.p,
+                "fats": it.f,
+                "carbs": it.c,
+                "fiber": it.fib,
+                "drinks": it.drinks,
+                "note": it.note,
             }
-        ]
+        )
+        for it in payload.items
+    ]
 
-    if not items_parsed:
-        items_parsed = [
-            {
-                "product": payload.name,
-                "weight_g": payload.weight,
-                "calories": 0,
-                "protein": 0,
-                "fats": 0,
-                "carbs": 0,
-                "fiber": 0,
-            }
-        ]
-
-    base = items_parsed[0]
-    base_w = float(base.get("weight_g") or 0)
-    new_item = _scale_to_weight(base, base_w or payload.weight, payload.weight)
-    # Override product name to what the user typed (not what LLM echoed)
-    new_item["product"] = payload.name
-    # Normalize to canonical schema {food, amount, unit, ...} — single source of truth
-    new_item = normalize_item_to_canonical(new_item)
-
+    base_name = payload.meal_name or slot_label_ru(payload.slot)
     db = SessionLocal()
     try:
-        existing = find_meal_for_slot(db, user_id=user_id, for_date=for_date, slot=payload.slot)
-        if existing:
-            meal_id = existing.id
-            items = list(existing.items or [])
-            items.append(new_item)
-            new_totals = _recompute_totals(items)
-            db.execute(
-                sa_update(NutritionLog)
-                .where(NutritionLog.id == meal_id)
-                .values(items=items, totals=new_totals)
-                .execution_options(synchronize_session=False)
-            )
-            db.commit()
-            db.expire_all()
-            idx = len(items) - 1
-        else:
-            row = create_nutrition_log(
-                db=db,
-                user_id=user_id,
-                date=for_date,
-                meal_time=slot_center_time(payload.slot),
-                meal_name=slot_label_ru(payload.slot),
-                items=[new_item],
-                totals=_recompute_totals([new_item]),
-            )
-            meal_id = row.id
-            idx = 0
+        if payload.meal_id and _append_items(db, payload.meal_id, user_id, items):
+            return {"meal_id": payload.meal_id}
+        # Своя запись приёма — «Обед» в 13:00. Еду из чата («Шакшука», 11:37) не трогаем:
+        # в /day она подписана названием, и чужой продукт внутри был бы не виден.
+        for attempt in range(1, MAX_SAME_MEAL_ROWS + 1):
+            suffix = f" ({attempt})" if attempt > 1 else ""
+            name = base_name[: MEAL_NAME_MAX_LEN - len(suffix)] + suffix
+            row = get_nutrition_log_by_key(db, user_id, for_date, meal_time, name)
+            if row is None:
+                try:
+                    row = create_nutrition_log(
+                        db=db,
+                        user_id=user_id,
+                        date=for_date,
+                        meal_time=meal_time,
+                        meal_name=name,
+                        items=items,
+                        totals=_recompute_totals(items),
+                        status=payload.status,
+                    )
+                    return {"meal_id": row.id}
+                except IntegrityError:  # запись с этим именем только что создал параллельный запрос
+                    db.rollback()
+                    row = get_nutrition_log_by_key(db, user_id, for_date, meal_time, name)
+                    if row is None:
+                        raise
+            # Съеденное не дописываем в план и наоборот: у записи один статус на всё.
+            if row.status == payload.status and _append_items(db, row.id, user_id, items):
+                return {"meal_id": row.id}
     finally:
         db.expire_all()
         db.close()
-
-    return {"meal_id": meal_id, "item": _item_to_wire(idx, new_item)}
+    raise HTTPException(status_code=409, detail="Слишком много записей в этом приёме")
 
 
 class PatchItemPayload(BaseModel):

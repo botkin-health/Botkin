@@ -141,102 +141,209 @@ def test_get_day_user_scoped(client, api_db):
     assert r.json()["meals"] == []
 
 
-def test_post_item_creates_new_meal(client, api_db, monkeypatch):
-    def fake_process(description, **kwargs):
-        return (
-            [
-                {
-                    "product": description,
-                    "weight_g": 180,
-                    "calories": 220,
-                    "protein": 38,
-                    "fats": 6,
-                    "carbs": 0,
-                    "fiber": 0,
-                }
-            ],
-            {"calories": 220, "protein": 38, "fats": 6, "carbs": 0, "fiber": 0},
-        )
-
-    from webhook import nutrition_api
-
-    monkeypatch.setattr(nutrition_api, "process_meal_description", fake_process)
-
-    r = client.post(
-        "/api/meal/item",
-        json={
-            "date": "2026-04-17",
-            "slot": "lunch",
-            "name": "Курица грудка",
-            "weight": 180,
-            "source": "manual",
-        },
-    )
-    assert r.status_code == 201, r.text
-    body = r.json()
-    assert body["item"]["name"] == "Курица грудка"
-    assert body["item"]["weight"] == 180
-    assert body["item"]["kcal"] == 220
-    assert "meal_id" in body
-
-    day = client.get("/api/day?date=2026-04-17").json()
-    assert len(day["meals"]) == 1
-    assert day["meals"][0]["slot"] == "lunch"
-    assert day["meals"][0]["meal_name"] == "Обед"
-    assert day["meals"][0]["meal_time"] == "13:00"
+DAY = "2026-04-17"
+BORSCH = {"name": "Борщ", "weight": 300, "kcal": 150, "p": 6, "f": 5, "c": 18, "fib": 3}
 
 
-def test_post_item_appends_to_existing_slot(client, api_db, monkeypatch):
-    from webhook import nutrition_api
+def _add(client, **over):
+    return client.post("/api/meal/items", json={"date": DAY, "slot": "lunch", "items": [BORSCH], **over})
 
-    monkeypatch.setattr(
-        nutrition_api,
-        "process_meal_description",
-        lambda desc, **_: (
-            [{"product": desc, "weight_g": 100, "calories": 50, "protein": 1, "fats": 0, "carbs": 12, "fiber": 0}],
-            {"calories": 50, "protein": 1, "fats": 0, "carbs": 12, "fiber": 0},
-        ),
-    )
-    create_nutrition_log(
-        db=api_db,
-        user_id=895655,
+
+def _meals(client):
+    return client.get(f"/api/day?date={DAY}").json()["meals"]
+
+
+def _log(db, name="Обед", at=time(13, 0), user_id=895655, status="eaten", kcal=195):
+    macros = {"calories": kcal, "protein": 4.5, "fats": 1.5, "carbs": 42, "fiber": 2}
+    return create_nutrition_log(
+        db=db,
+        user_id=user_id,
         date=date(2026, 4, 17),
-        meal_time=time(13, 0),
-        meal_name="Обед",
-        items=[
-            {"product": "Рис", "weight_g": 150, "calories": 195, "protein": 4.5, "fats": 1.5, "carbs": 42, "fiber": 2}
-        ],
-        totals={"calories": 195, "protein": 4.5, "fats": 1.5, "carbs": 42, "fiber": 2},
+        meal_time=at,
+        meal_name=name,
+        items=[{"food": "Рис", "amount": 150, "unit": "г", **macros}],
+        totals=dict(macros),
+        status=status,
     )
-    r = client.post(
-        "/api/meal/item",
-        json={
-            "date": "2026-04-17",
-            "slot": "lunch",
-            "name": "Яблоко",
-            "weight": 100,
-            "source": "manual",
-        },
-    )
-    assert r.status_code == 201
-    day = client.get("/api/day?date=2026-04-17").json()
-    assert len(day["meals"]) == 1
-    assert len(day["meals"][0]["items"]) == 2
-    assert day["meals"][0]["totals"]["kcal"] == 245
 
 
-def test_post_item_bad_slot_400(client):
-    r = client.post(
-        "/api/meal/item",
-        json={
-            "date": "2026-04-17",
-            "slot": "brunch",
-            "name": "x",
-            "weight": 100,
-            "source": "manual",
-        },
-    )
-    assert r.status_code == 400
+def test_add_to_empty_slot_saves_exactly_what_was_shown(client):
+    r = _add(client)
+    assert r.status_code == 201, r.text
+    (meal,) = _meals(client)
+    assert (meal["slot"], meal["meal_name"], meal["meal_time"]) == ("lunch", "Обед", "13:00")
+    assert meal["items"] == [{"idx": 0, **BORSCH}]
+    assert meal["totals"] == {"kcal": 150, "p": 6, "f": 5, "c": 18, "fib": 3}
+
+
+def test_add_again_appends_to_the_same_meal(client):
+    _add(client)
+    _add(client)
+    (meal,) = _meals(client)
+    assert len(meal["items"]) == 2
+    assert meal["totals"]["kcal"] == 300
+
+
+def test_add_keeps_stored_total_of_existing_meal(client, api_db):
+    """Итог записи бывает точнее состава (этикетка): прибавляем к нему, а не пересчитываем."""
+    row = _log(api_db)
+    row.totals = {**row.totals, "calories": 400}
+    api_db.commit()
+    _add(client)
+    assert _meals(client)[0]["totals"]["kcal"] == 550
+
+
+def test_add_does_not_hide_food_inside_a_dish_from_chat(client, api_db):
+    _log(api_db, name="Плов с бараниной", at=time(12, 40))
+    _add(client)
+    assert [(m["meal_name"], len(m["items"])) for m in _meals(client)] == [("Плов с бараниной", 1), ("Обед", 1)]
+
+
+def test_eaten_food_is_not_added_to_a_plan(client, api_db):
+    _log(api_db, status="plan")
+    _add(client)
+    _add(client)
+    meals = _meals(client)
+    assert [(m["meal_name"], m["status"], len(m["items"])) for m in meals] == [
+        ("Обед", "plan", 1),
+        ("Обед (2)", "eaten", 2),
+    ]
+    assert {m["slot"] for m in meals} == {"lunch"}
+
+
+def test_undo_returns_item_to_its_meal_or_recreates_it(client, api_db):
+    row = _log(api_db, name="Плов", at=time(12, 40))
+    _add(client, meal_id=row.id)
+    (meal,) = _meals(client)
+    assert meal["meal_name"] == "Плов" and len(meal["items"]) == 2
+
+    for _ in range(2):
+        removed = client.delete(f"/api/meal/item?meal_id={row.id}&idx=0").json()["removed"]
+    assert _meals(client) == []
+    r = _add(client, items=[removed], meal_id=row.id, meal_name="Плов", meal_time="12:40", status="plan")
+    assert r.status_code == 201, r.text
+    (meal,) = _meals(client)
+    assert (meal["meal_name"], meal["meal_time"], meal["status"]) == ("Плов", "12:40", "plan")
+    assert meal["items"][0]["kcal"] == removed["kcal"] > 0
+
+
+def test_cannot_add_to_another_persons_meal(client, api_db):
+    row = _log(api_db, user_id=111)
+    r = _add(client, meal_id=row.id)
+    assert r.json()["meal_id"] != row.id
+    api_db.refresh(row)
+    assert len(row.items) == 1
+
+
+def test_alcohol_survives_saving(client, api_db):
+    from database.models import NutritionLog
+
+    _add(client, items=[{**BORSCH, "name": "Вино", "drinks": 1.5}])
+    assert api_db.query(NutritionLog).one().items[0]["drinks"] == 1.5
+
+
+@pytest.mark.parametrize(
+    "over, code",
+    [
+        ({"slot": "brunch"}, 400),
+        ({"date": "вчера"}, 400),
+        ({"meal_time": "обед"}, 400),
+        ({"items": []}, 422),
+        ({"items": [{**BORSCH, "weight": 6000}]}, 422),
+        ({"items": [{**BORSCH, "kcal": -1}]}, 422),
+    ],
+)
+def test_add_rejects_bad_input(client, over, code):
+    assert _add(client, **over).status_code == code
+    assert _meals(client) == []
+
+
+# ── Оценка по тексту: показать до записи, никаких тихих нулей ────────────────
+
+
+def _llm_food(*items, **extra):
+    rows = [dict(zip(("name", "weight", "calories", "protein", "fats", "carbs"), it)) for it in items]
+    return {"type": "food", "data": {"dish_name": "Еда", "items": rows, **extra}}
+
+
+@pytest.fixture
+def router(monkeypatch):
+    """Ответ модели: router(answer) — вернуть его, router(Exception()) — упасть."""
+    from core.food import verified_products
+    from core.llm import router as llm_router
+    from core.llm_budget import Verdict
+    from webhook import nutrition_api
+
+    monkeypatch.setattr(nutrition_api, "check_llm_allowed", lambda uid: Verdict.ok())
+    monkeypatch.setattr(verified_products, "match_and_apply_verified_products", lambda items, uid: 0)
+
+    def answers(answer):
+        def fake(text, user_id):
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        monkeypatch.setattr(llm_router, "analyze_message", fake)
+
+    return answers
+
+
+def _estimate(client, text="борщ и два куска хлеба"):
+    return client.post("/api/meal/estimate", json={"text": text})
+
+
+def test_estimate_returns_every_product_and_saves_nothing(client, router):
+    router(_llm_food(("Борщ", 300, 150, 6, 5, 18), ("Хлеб ржаной", 60, 130, 4, 1, 25)))
+    r = _estimate(client)
+    assert r.status_code == 200, r.text
+    items = r.json()["items"]
+    assert [i["name"] for i in items] == ["Борщ", "Хлеб ржаной"]
+    assert all(i["kcal"] > 0 and i["weight"] > 0 for i in items)
+    assert _meals(client) == []
+    # Показанное сохраняется как есть.
+    assert _add(client, items=items).status_code == 201
+    saved = _meals(client)[0]["totals"]["kcal"]
+    assert saved == pytest.approx(sum(i["kcal"] for i in items), abs=1)
+
+
+def test_estimate_joins_two_meals_into_the_chosen_one(client, router):
+    meals = [_llm_food(("Борщ", 300, 150, 6, 5, 18))["data"], _llm_food(("Рис", 150, 195, 4, 1, 42))["data"]]
+    router({"type": "multi_food", "data": {"meals": meals}})
+    assert [i["name"] for i in _estimate(client).json()["items"]] == ["Борщ", "Рис"]
+
+
+@pytest.mark.parametrize(
+    "answer, code",
+    [
+        (None, 502),
+        (RuntimeError("нет сети"), 502),
+        ({"type": "other", "data": {}}, 422),
+        ({"type": "vitamins", "data": {}}, 422),
+        ({"type": "food", "data": {"items": []}}, 422),
+    ],
+)
+def test_estimate_failure_is_an_error_not_a_zero(client, router, answer, code):
+    router(answer)
+    r = _estimate(client)
+    assert r.status_code == code
+    assert isinstance(r.json()["detail"], str)  # строку форма покажет человеку
+    assert _meals(client) == []
+
+
+def test_estimate_respects_llm_budget(client, router, monkeypatch):
+    from core.llm_budget import Verdict
+    from webhook import nutrition_api
+
+    router(RuntimeError("модель не должна вызываться"))
+    monkeypatch.setattr(nutrition_api, "check_llm_allowed", lambda uid: Verdict(False, "rate", 30, "⏳ Подожди"))
+    r = _estimate(client)
+    assert (r.status_code, r.json()["detail"]) == (429, "⏳ Подожди")
+
+
+def test_old_add_endpoint_is_gone(client):
+    """Она сохраняла продукты с нулём калорий; открытое старое приложение получит ошибку."""
+    r = client.post("/api/meal/item", json={"date": DAY, "slot": "lunch", "name": "Борщ", "weight": 300})
+    assert r.status_code == 405
 
 
 def test_patch_item_rescales(client, api_db):
