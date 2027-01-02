@@ -97,7 +97,7 @@
 #slots-container { padding: 0 0 72px; }  /* + нижний отступ .tab-panel под таббар */
 .load-error { padding: 20px; text-align: center; color: var(--hint); }
 
-/* Empty-state CTA: еда пишется в чате бота, не в миниаппе. */
+/* Подсказка новичку, пока нет ни одной записи. */
 .empty-hint {
   background: var(--card); border-radius: var(--radius);
   padding: 14px 16px; margin: 12px 12px 0; font-size: 14px; line-height: 1.45;
@@ -137,19 +137,15 @@
 
 .slot-meta { font-size: 17px; font-weight: 600; white-space: nowrap; }
 .slot-unit { font-size: 12px; font-weight: 400; color: var(--hint); margin-left: 3px; }
-.slot-meta-empty { color: var(--hint); font-weight: 400; }
-.slot-fiber { font-size: 12px; color: var(--hint); white-space: nowrap; margin-top: 2px; }
 
 .slot.dim .slot-ic { opacity: .45; }
 .slots-section .slot.dim .slot-title { color: var(--hint); }
-.slot-empty, .slot-preview {
+.slot-preview {
   font-size: 13px; color: var(--hint); margin: 2px 0 0 32px;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .slot-header { display: contents; }
-/* Пустой приём пищи — одна строка: подсказку «пришлите в чат» не повторяем 4 раза. */
 .slot.dim { padding-top: 7px; padding-bottom: 7px; }
-.slot.dim .slot-empty { display: none; }
 
 /* Expanded slot */
 .slot.expanded { flex-direction: column; align-items: stretch; }
@@ -179,10 +175,19 @@
 .item.swiping .delete-bg, .item.swiped .delete-bg { opacity: 1; }
 .item.swiped .item-row { transform: translateX(-80px); }
 
-.add-in-slot {
-  display: flex; align-items: center; justify-content: center; gap: 6px;
-  color: var(--link); font-size: 14px; padding: 10px 0 2px; cursor: pointer;
+/* «+» у каждого приёма: видимый кружок 30px, зона нажатия 44px. */
+.slot-right { display: flex; align-items: center; gap: 4px; }
+.slot-add {
+  width: 44px; height: 44px; margin: -8px -8px -8px 0; padding: 0; flex-shrink: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: none; border: none; cursor: pointer; color: var(--accent);
 }
+.slot-add .ic {
+  box-sizing: border-box; width: 30px; height: 30px; padding: 6px; border-radius: 50%;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.slot-add:active { opacity: .6; }
+.slot.dim { cursor: pointer; }
 
 .badge-plan {
   display: inline-flex; align-items: center; gap: 3px;
@@ -216,21 +221,45 @@
 .fav-hint { color: var(--hint); font-size: 12px; }
 .fav-chip {
   flex: 0 0 auto; background: var(--card-2); border-radius: var(--radius-sm);
-  padding: 8px 12px; font-size: 13px; cursor: pointer;
+  padding: 8px 12px; font-size: 13px; cursor: pointer; border: none; text-align: left;
+  color: var(--text); font-family: inherit; max-width: 220px;
 }
+.fav-chip .n { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .fav-chip .w { color: var(--hint); font-size: 11px; display: block; margin-top: 2px; }
 
 .form-row { margin-bottom: 12px; }
 .form-row label, .form-row > span {
   display: block; font-size: 13px; color: var(--section-title); margin-bottom: 6px;
 }
-.form-row input {
+.form-row input, .form-row textarea {
   width: 100%; box-sizing: border-box; border: none; border-radius: var(--radius-sm);
   padding: 11px 12px; font-size: 16px; font-family: inherit;
   background: var(--card-2); color: var(--text);
 }
-.form-row input:focus { outline: 2px solid var(--accent); outline-offset: -2px; }
+.form-row textarea { resize: none; display: block; }
+.form-row input:focus, .form-row textarea:focus { outline: 2px solid var(--accent); outline-offset: -2px; }
 .form-hint { font-size: 12px; color: var(--hint); }
+.form-row > .form-hint { margin-top: 6px; }
+.form-error { font-size: 13px; color: var(--bad); margin-top: 6px; }
+.form-error:empty { display: none; }
+.fav-title { margin-bottom: 0; }
+
+/* Посчитанное, но ещё не записанное: вес правится на месте. */
+.add-draft:not(:empty) { margin-bottom: 14px; }
+.draft-row {
+  display: grid; grid-template-columns: 1fr auto auto; gap: 2px 8px; align-items: center;
+  padding: 8px 0; border-bottom: 0.5px solid var(--separator);
+}
+.draft-name { font-size: 15px; font-weight: 500; overflow-wrap: anywhere; }
+.draft-weight { display: inline-flex; align-items: center; gap: 4px; font-size: 14px; color: var(--hint); }
+.draft-weight input {
+  width: 64px; box-sizing: border-box; border: none; border-radius: var(--radius-sm); text-align: right;
+  padding: 8px; font-size: 16px; font-family: inherit; background: var(--card-2); color: var(--text);
+}
+.draft-weight input.bad { outline: 2px solid var(--bad); outline-offset: -2px; }
+.draft-del { background: none; border: none; color: var(--hint); padding: 10px 2px 10px 8px; cursor: pointer; }
+.draft-macros { grid-column: 1 / 4; font-size: 13px; color: var(--hint); }
+.draft-macros b { color: var(--text); font-weight: 600; }
 .primary-btn {
   background: var(--accent); color: var(--on-accent); border: none; border-radius: var(--radius-sm);
   padding: 13px 16px; font-size: 16px; font-weight: 600; width: 100%; cursor: pointer;

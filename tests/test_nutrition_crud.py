@@ -7,7 +7,6 @@ from database.crud import (
     update_nutrition_item_weight,
     delete_nutrition_item,
     update_nutrition_meal_fields,
-    find_meal_for_slot,
     get_recent_product_names,
 )
 
@@ -101,17 +100,6 @@ def test_update_meal_fields_partial(test_db, sample_meal):
     assert updated.meal_time == time(14, 0)
 
 
-def test_find_meal_for_slot_matches_by_name(test_db, sample_meal):
-    row = find_meal_for_slot(test_db, user_id=895655, for_date=date(2026, 4, 17), slot="lunch")
-    assert row is not None
-    assert row.id == sample_meal.id
-
-
-def test_find_meal_for_slot_none_if_missing(test_db, sample_meal):
-    row = find_meal_for_slot(test_db, user_id=895655, for_date=date(2026, 4, 17), slot="dinner")
-    assert row is None
-
-
 def test_get_recent_product_names_aggregates(test_db):
     # Даты ОТНОСИТЕЛЬНО сегодня: тест берёт продукты за lookback_days=90 (см. ниже).
     # Раньше были захардкожены (2026-04-10/17) и «протухли» 16.07.2026, когда выпали
@@ -188,3 +176,22 @@ def test_get_recent_product_names_reads_bot_dialect(test_db):
     assert by_name["Гречка"]["per_100"]["kcal"] == 110.0
     assert "Курица" in by_name
     assert by_name["Курица"]["default_weight"] == 120
+
+
+def test_recent_products_prefer_entry_with_calories(test_db):
+    """Форма дневника раньше сохраняла нули: такой продукт берём из более старой, верной записи."""
+    from datetime import timedelta
+
+    for days, kcal in ((1, 0), (5, 150)):
+        macros = {"calories": kcal, "protein": 0, "fats": 0, "carbs": 0, "fiber": 0}
+        create_nutrition_log(
+            db=test_db,
+            user_id=895655,
+            date=date.today() - timedelta(days=days),
+            meal_time=time(13, 0),
+            meal_name="Обед",
+            items=[{"food": "Борщ", "amount": 300, "unit": "г", **macros}],
+            totals=macros,
+        )
+    (found,) = get_recent_product_names(test_db, user_id=895655)
+    assert found["per_100"]["kcal"] == 50

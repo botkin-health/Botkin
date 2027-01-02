@@ -10,7 +10,7 @@
     everLogged: null,  // записывал ли пользователь еду хоть раз (для онбординг-подсказки)
   };
 
-  // Подсказку «Запиши еду в чате» показываем только новичкам — тем, у кого ещё
+  // Подсказку «Запиши первую еду» показываем только новичкам — тем, у кого ещё
   // нет ни одной записи. Признак: непустой список «часто используемого» или
   // любой день с едой. Запоминаем в localStorage, чтобы не спрашивать API каждый раз.
   const EVER_KEY = 'botkin_ever_logged';
@@ -52,17 +52,36 @@
   // API client lives in api.js → window.API
   const API = window.API;
 
+  // showAlert ничего не возвращает, поэтому «showAlert?.() ?? alert()» показывал два окна подряд.
+  function notify(text) {
+    if (tg?.showAlert) { try { tg.showAlert(text); return; } catch (_) { /* старый клиент */ } }
+    alert(text);
+  }
+
+  // Ответ сервера «422 {"detail":"…"}» → человеческий текст. Наши тексты — строки на русском.
+  function errorText(e, fallback) {
+    if (/^40[13]\b/.test(e.message)) return 'Сессия закончилась. Закрой приложение и открой его из чата снова.';
+    try {
+      const detail = JSON.parse(e.message.slice(e.message.indexOf('{'))).detail;
+      if (typeof detail === 'string' && /[а-яё]/i.test(detail)) return detail;
+    } catch (_) { /* не JSON: обрыв сети или ответ прокси */ }
+    return fallback;
+  }
+
+  // true — день на экране свежий.
   async function loadDay() {
     try {
       state.data = await API.getDay(toISO(state.date));
       if (state.data.meals && state.data.meals.length) markEverLogged();
       render();
+      return true;
     } catch (e) {
       console.error(e);
       document.getElementById('slots-container').innerHTML =
         `<div class="load-error">${/^40[13]\b/.test(e.message)
           ? 'Сессия закончилась. Закрой приложение и открой его из чата снова.'
           : 'Не удалось загрузить день. Проверь интернет и попробуй ещё раз.'}</div>`;
+      return false;
     }
   }
 
@@ -179,13 +198,11 @@
     const bySlot = { breakfast: [], lunch: [], snack: [], dinner: [] };
     for (const m of state.data.meals) bySlot[m.slot]?.push(m);
 
-    // Empty-state hint: when the day has no meals yet, show a CTA that explains
-    // how to log food (since the mini-app itself doesn't accept food input —
-    // bot's chat does). Without this banner new users get stuck (see Лена 16.05.2026).
+    // Подсказка новичку: какими способами записать еду (без неё люди терялись, см. 16.05.2026).
     const emptyHint = (state.data.meals.length === 0 && state.everLogged === false) ? `
       <div class="empty-hint">
-        <div class="empty-hint-title">Запиши еду в чате</div>
-        <div class="empty-hint-body">Бот понимает три формата:</div>
+        <div class="empty-hint-title">Запиши первую еду</div>
+        <div class="empty-hint-body">Нажми «+» у приёма пищи или пришли в чат:</div>
         <ul class="empty-hint-list">
           <li>${icon('message')}<span><b>Текст</b> — «овсянка 100г, кофе с молоком»</span></li>
           <li>${icon('camera')}<span><b>Фото</b> — тарелки или упаковки</span></li>
@@ -198,21 +215,19 @@
       const meals = bySlot[slot];
       if (meals.length === 0) {
         return `
-        <div class="slot dim" data-slot="${slot}">
+        <div class="slot dim" data-slot="${slot}" data-add="${slot}">
           <div class="slot-left">
             <div class="slot-title">${slotIcon(slot)}${SLOT_LABEL[slot]}</div>
-            <div class="slot-empty">Пришли фото или текст в чат</div>
           </div>
           <div class="slot-right">
-            <span class="slot-meta slot-meta-empty">—</span>
+            ${addButton(slot)}
           </div>
         </div>`;
       }
       // Merge all meals in this slot into one card (items from each preserve their meal_id).
       const expandedKey = `exp:slot:${slot}`;
       const isExpanded = sessionStorage.getItem(expandedKey) === '1';
-            const totalKcal = meals.reduce((s, m) => s + (m.totals.kcal || 0), 0);
-      const totalFib  = meals.reduce((s, m) => s + (m.totals.fib  || 0), 0);
+      const totalKcal = meals.reduce((s, m) => s + (m.totals.kcal || 0), 0);
       const allItems = meals.flatMap(m => m.items);
       const previewText = allItems.map(it => it.name).join(' · ');
       const itemsHtml = isExpanded ? renderMergedItems(slot, meals) : '';
@@ -227,6 +242,7 @@
             </div>
             <div class="slot-right">
               <div class="slot-meta">${Math.round(totalKcal)}<span class="slot-unit">ккал</span></div>
+              ${addButton(slot)}
             </div>
           </div>
           ${isExpanded ? itemsHtml : ''}
@@ -240,10 +256,10 @@
         renderSlots();
       });
     });
-    container.querySelectorAll('.add-in-slot-btn, .add-in-slot').forEach(el => {
+    container.querySelectorAll('[data-add]').forEach(el => {
       el.addEventListener('click', (e) => {
         e.stopPropagation();
-        openAddSheet(el.dataset.slot);
+        openAddSheet(el.dataset.add);
       });
     });
     container.querySelectorAll('.plan-close').forEach(el => {
@@ -255,12 +271,16 @@
           tg?.HapticFeedback?.notificationOccurred?.('success');
           await loadDay();
         } catch (err) {
-          tg?.showAlert?.(`Ошибка: ${err.message}`) ?? alert(err.message);
+          notify(errorText(err, 'Не получилось. Проверь интернет и попробуй ещё раз.'));
         }
       });
     });
     // Swipe + tap: wired in Task 13.
     window.__wireItemGestures?.(container);
+  }
+
+  function addButton(slot) {
+    return `<button type="button" class="slot-add" data-add="${slot}" aria-label="Добавить в ${SLOT_LABEL[slot].toLowerCase()}">${icon('plus')}</button>`;
   }
 
   function renderMergedItems(slot, meals) {
@@ -289,7 +309,6 @@
     <div class="items">
       ${itemsHtml}
       ${planCloseHtml}
-      <div class="add-in-slot" data-slot="${slot}">${icon('plus')}Добавить в ${SLOT_LABEL[slot].toLowerCase()}</div>
     </div>`;
   }
 
@@ -325,71 +344,175 @@
   // Expose for later tasks
   window.__nutri = { state, API, loadDay, render, setDate };
 
-  let activeSlot = null;
+  // ── Добавление еды ──
+  // add.items — позиции на экране: {base: {…КБЖУ на baseWeight}, baseWeight, weight}.
+  // Пишем ровно то, что человек видит: сервер при сохранении ничего не пересчитывает.
+  const add = { slot: null, date: null, items: [], favs: [], busy: false, run: 0 };
+  const $ = id => document.getElementById(id);
+  const MAX_WEIGHT = 5000;
 
-  async function openAddSheet(slot) {
-    activeSlot = slot;
-    document.getElementById('add-sheet-title').textContent =
-      `Добавить: ${SLOT_LABEL[slot].toLowerCase()}`;
-    document.getElementById('add-sheet').classList.add('open');
-    document.getElementById('add-name').value = '';
-    document.getElementById('add-weight').value = '';
-    document.getElementById('fav-list').innerHTML = '<div class="fav-hint">Загружаем…</div>';
-    try {
-      const favs = await API.getFavorites(15);
-      document.getElementById('fav-list').innerHTML = favs.length
-        ? favs.map(f => `
-            <button class="fav-chip" data-name="${escapeHtml(f.name)}" data-weight="${f.default_weight}">
-              ${escapeHtml(f.name)}
-              <span class="w">${Math.round(f.default_weight)} г</span>
-            </button>`).join('')
-        : '<div class="fav-hint">Пока пусто</div>';
-      document.querySelectorAll('.fav-chip').forEach(c => {
-        c.addEventListener('click', () => {
-          document.getElementById('add-name').value = c.dataset.name;
-          document.getElementById('add-weight').value = c.dataset.weight;
-        });
+  const round1 = v => Math.round(v * 10) / 10;
+  const weightOk = w => w > 0 && w <= MAX_WEIGHT;
+  function scaled(d) {
+    const k = weightOk(d.weight) ? d.weight / d.baseWeight : 0;
+    const out = { name: d.base.name, weight: round1(d.weight) };
+    for (const key of ['kcal', 'p', 'f', 'c', 'fib']) out[key] = round1((d.base[key] || 0) * k);
+    if (d.base.drinks) out.drinks = round1(d.base.drinks * k);
+    if (d.base.note) out.note = d.base.note;
+    return out;
+  }
+  const toDraft = it => {
+    const weight = it.weight > 0 ? it.weight : 100;
+    return { base: it, baseWeight: weight, weight };
+  };
+
+  function draftMacros(d) {
+    const s = scaled(d);
+    return `<b>${Math.round(s.kcal)}</b> ккал · Б ${s.p} · Ж ${s.f} · У ${s.c}`;
+  }
+
+  function renderDraft() {
+    $('add-draft').innerHTML = add.items.map((d, i) => `
+      <div class="draft-row" data-i="${i}">
+        <div class="draft-name">${escapeHtml(d.base.name)}</div>
+        <label class="draft-weight"><input type="number" inputmode="decimal" min="1" max="${MAX_WEIGHT}"
+          value="${d.weight}" aria-label="Вес, граммы: ${escapeHtml(d.base.name)}">г</label>
+        <button type="button" class="draft-del" aria-label="Убрать ${escapeHtml(d.base.name)}">${icon('x')}</button>
+        <div class="draft-macros">${draftMacros(d)}</div>
+      </div>`).join('');
+    $('add-draft').querySelectorAll('.draft-row').forEach(row => {
+      const d = add.items[Number(row.dataset.i)];
+      const input = row.querySelector('input');
+      input.addEventListener('input', () => {
+        d.weight = parseFloat(input.value.replace(',', '.')) || 0;
+        input.classList.toggle('bad', !weightOk(d.weight));
+        row.querySelector('.draft-macros').innerHTML = draftMacros(d);
+        renderSubmit();
       });
-    } catch (e) { console.error(e); }
+      row.querySelector('.draft-del').addEventListener('click', () => {
+        if (add.busy) return;
+        add.items.splice(add.items.indexOf(d), 1);
+        renderDraft();
+      });
+    });
+    $('add-text').placeholder = add.items.length ? 'Ещё что-нибудь?' : 'Например: борщ и два куска хлеба';
+    renderSubmit();
   }
 
-  function closeAddSheet() {
-    document.getElementById('add-sheet').classList.remove('open');
-    activeSlot = null;
-  }
-
-  document.getElementById('add-sheet-close').addEventListener('click', closeAddSheet);
-  document.getElementById('add-sheet').addEventListener('click', (e) => {
-    if (e.target.id === 'add-sheet') closeAddSheet();
-  });
-
-  document.getElementById('add-submit').addEventListener('click', async () => {
-    const name = document.getElementById('add-name').value.trim();
-    const weight = parseFloat(document.getElementById('add-weight').value);
-    if (!name || !weight || weight <= 0) {
-      tg?.showAlert?.('Заполни название и вес') ?? alert('Заполни название и вес');
+  // Одна кнопка: пока есть непосчитанный текст — «Посчитать», иначе — записать.
+  function renderSubmit() {
+    const btn = $('add-submit');
+    const text = $('add-text').value.trim();
+    if (add.busy) { btn.disabled = true; btn.textContent = add.busy; return; }
+    if (text || !add.items.length) {
+      btn.textContent = 'Посчитать';
+      btn.disabled = !text;
       return;
     }
-    const btn = document.getElementById('add-submit');
-    btn.disabled = true; btn.textContent = 'Добавляем…';
-    try {
-      await API.addItem({
-        date: toISO(state.date),
-        slot: activeSlot,
-        name,
-        weight,
-      });
-      closeAddSheet();
-      await loadDay();
-      tg?.HapticFeedback?.notificationOccurred?.('success');
-    } catch (e) {
-      tg?.showAlert?.(`Ошибка: ${e.message}`) ?? alert(e.message);
-    } finally {
-      btn.disabled = false; btn.textContent = 'Добавить';
-    }
-  });
+    const kcal = Math.round(add.items.reduce((sum, d) => sum + scaled(d).kcal, 0));
+    btn.textContent = `Записать в ${SLOT_LABEL[add.slot].toLowerCase()} · ${kcal} ккал`;
+    btn.disabled = !add.items.every(d => weightOk(d.weight));
+  }
 
-  window.__openAddSheet = openAddSheet;  // for Task 11 renderer
+  function setBusy(label) {
+    add.busy = label;
+    $('add-text').disabled = !!label;
+    $('add-draft').querySelectorAll('input').forEach(i => { i.disabled = !!label; });
+    renderSubmit();
+  }
+
+  function renderFavs() {
+    // Продукт без калорий показывать незачем: пусть его посчитает бот.
+    const favs = add.favs.filter(f => f.per_100.kcal > 0 || f.per_100.p > 0 || f.per_100.c > 0);
+    $('fav-block').style.display = favs.length ? '' : 'none';
+    $('fav-list').innerHTML = favs.map((f, i) => `
+      <button type="button" class="fav-chip" data-i="${i}">
+        <span class="n">${escapeHtml(f.name)}</span>
+        <span class="w">${Math.round(f.default_weight)} г · ${Math.round(f.per_100.kcal * f.default_weight / 100)} ккал</span>
+      </button>`).join('');
+    $('fav-list').querySelectorAll('.fav-chip').forEach(chip => {
+      chip.addEventListener('click', () => {
+        if (add.busy) return;
+        const f = favs[Number(chip.dataset.i)];
+        add.items.push({
+          base: { name: f.name, ...f.per_100 }, baseWeight: 100,
+          weight: Math.min(Math.max(f.default_weight, 1), MAX_WEIGHT),
+        });
+        $('add-error').textContent = '';
+        tg?.HapticFeedback?.selectionChanged?.();
+        renderDraft();
+      });
+    });
+  }
+
+  async function openAddSheet(slot) {
+    const date = toISO(state.date);
+    // Случайно закрыл форму — черновик того же приёма остаётся.
+    if (add.slot !== slot || add.date !== date) {
+      add.run++; add.busy = false; add.items = [];
+      add.slot = slot; add.date = date;
+      $('add-text').value = '';
+      $('add-error').textContent = '';
+      setBusy(false);
+    }
+    $('add-sheet-title').textContent = sameDay(state.date, new Date())
+      ? SLOT_LABEL[slot]
+      : `${SLOT_LABEL[slot]}, ${state.date.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' })}`;
+    renderDraft();
+    renderFavs();
+    $('add-sheet').classList.add('open');
+    try {
+      add.favs = await API.getFavorites(15);
+      renderFavs();
+    } catch (e) { console.error(e); }  // без «Недавнего» форма работает
+  }
+
+  function closeAddSheet() { $('add-sheet').classList.remove('open'); }
+
+  async function estimateDraft() {
+    const run = ++add.run;
+    $('add-error').textContent = '';
+    setBusy('Считаю…');
+    try {
+      const { items } = await API.estimateMeal($('add-text').value.trim());
+      if (run !== add.run) return;  // форму уже открыли для другого приёма
+      add.items.push(...items.map(toDraft));
+      $('add-text').value = '';
+      setBusy(false);
+      renderDraft();
+      $('add-sheet').querySelector('.sheet').scrollTop = 0;
+    } catch (e) {
+      if (run !== add.run) return;
+      $('add-error').textContent = errorText(e, 'Не получилось посчитать. Проверь интернет и попробуй ещё раз.');
+      setBusy(false);
+    }
+  }
+
+  async function saveDraft() {
+    const run = ++add.run, { slot, date } = add;
+    $('add-error').textContent = '';
+    setBusy('Записываю…');
+    try {
+      await API.addItems({ date, slot, items: add.items.map(scaled) });
+    } catch (e) {
+      if (run !== add.run) return;
+      $('add-error').textContent = errorText(e, 'Не получилось записать. Проверь интернет и дневник, потом попробуй ещё раз.');
+      setBusy(false);
+      return;
+    }
+    tg?.HapticFeedback?.notificationOccurred?.('success');
+    if (run === add.run) { add.slot = null; add.items = []; setBusy(false); closeAddSheet(); }
+    sessionStorage.setItem(`exp:slot:${slot}`, '1');  // сразу показать, что записалось
+    if (!await loadDay()) notify('Еда записана, но дневник не обновился. Открой его ещё раз, добавлять заново не нужно.');
+  }
+
+  $('add-sheet-close').addEventListener('click', closeAddSheet);
+  $('add-sheet').addEventListener('click', (e) => { if (e.target.id === 'add-sheet') closeAddSheet(); });
+  $('add-text').addEventListener('input', renderSubmit);
+  $('add-submit').addEventListener('click', () => {
+    if (add.busy) return;
+    if ($('add-text').value.trim()) estimateDraft(); else if (add.items.length) saveDraft();
+  });
 
   // Init
   updateSwitcher();
@@ -449,24 +572,26 @@ window.__wireItemGestures = wireItemGestures;
 async function deleteItem(el) {
   const mealId = Number(el.dataset.mealId);
   const idx = Number(el.dataset.idx);
+  const meal = state.data.meals.find(m => m.id === mealId);
+  const slot = el.closest('.slot')?.dataset.slot, date = toISO(state.date);
   try {
     const res = await API.deleteItem({ meal_id: mealId, idx });
     const removed = res.removed;
     tg?.HapticFeedback?.impactOccurred?.('medium');
     showSnackbar(`Удалено: ${removed.name}`, async () => {
-      // Undo: POST same product back to same slot
-      const slot = el.closest('.slot')?.dataset.slot;
-      await API.addItem({
-        date: toISO(state.date),
-        slot,
-        name: removed.name,
-        weight: removed.weight,
-      });
+      // Возвращаем ту же позицию с теми же числами, в ту же запись.
+      try {
+        await API.addItems({
+          date, slot,
+          items: [removed],
+          meal_id: mealId, meal_name: meal?.meal_name, meal_time: meal?.meal_time, status: meal?.status || 'eaten',
+        });
+      } catch (e) { notify(errorText(e, 'Не получилось вернуть. Проверь интернет.')); }
       loadDay();
     });
     loadDay();
   } catch (e) {
-    tg?.showAlert?.(`Ошибка: ${e.message}`);
+    notify(errorText(e, 'Не получилось. Проверь интернет и попробуй ещё раз.'));
   }
 }
 
@@ -488,7 +613,7 @@ function openEditSheet(el) {
       tg?.HapticFeedback?.notificationOccurred?.('success');
       loadDay();
     } catch (e) {
-      tg?.showAlert?.(`Ошибка: ${e.message}`);
+      notify(errorText(e, 'Не получилось. Проверь интернет и попробуй ещё раз.'));
     }
   };
   document.getElementById('edit-delete').onclick = async () => {

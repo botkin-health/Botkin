@@ -1655,21 +1655,6 @@ def update_nutrition_meal_fields(
     return row
 
 
-def find_meal_for_slot(db: Session, user_id: int, for_date: date, slot: str) -> Optional[NutritionLog]:
-    """Find first nutrition_log on that date whose (name, time) maps to `slot`."""
-    import sys as _sys
-    import pathlib as _pl
-
-    _sys.path.insert(0, str(_pl.Path(__file__).resolve().parent.parent / "telegram-bot"))
-    from webhook.nutrition_slots import slot_from_meal
-
-    rows = get_nutrition_logs_by_date(db, user_id=user_id, date=for_date)
-    for r in rows:
-        if slot_from_meal(r.meal_name, r.meal_time) == slot:
-            return r
-    return None
-
-
 def get_recent_product_names(db: Session, user_id: int, limit: int = 15, lookback_days: int = 90) -> list:
     """Aggregate recent product usage from nutrition_log.items[]. Sort by last_used DESC."""
     from collections import OrderedDict
@@ -1683,7 +1668,10 @@ def get_recent_product_names(db: Session, user_id: int, limit: int = 15, lookbac
     for r in sorted(rows, key=lambda x: (x.date, x.meal_time or time(0, 0)), reverse=True):
         for it in r.items or []:
             name = _item_name(it).strip()
-            if not name or name in by_name:
+            # Запись с нулём калорий уступает более старой с настоящими: до января 2027
+            # форма дневника сохраняла продукты с нулями, и они не должны размножаться.
+            known = by_name.get(name)
+            if not name or (known and (known["per_100"]["kcal"] or not it.get("calories"))):
                 continue
             w = _item_weight(it)
             if w <= 0:
